@@ -123,18 +123,18 @@ export function upsertProfileInCache(updated: Profile) {
   }
 }
 
-/**
- * Kick off a background profile fetch and cache the result.
- * Call this once after login so the Management tab loads instantly.
- */
-export async function preloadProfiles(): Promise<void> {
-  if (memCache && Date.now() - memCache.at < CACHE_TTL_MS) return;
-  const local = readLocalCache();
-  if (local && Date.now() - local.at < CACHE_TTL_MS) {
-    memCache = local;
-    return;
+function loadProfiles(): Promise<Profile[]> {
+  const cached = memCache ?? readLocalCache();
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+    memCache = cached;
+    return Promise.resolve(cached.profiles);
   }
-  await fetchAndCache().catch((err) => { console.error('[preloadProfiles]', err); });
+  return fetchAndCache();
+}
+
+/** Start fetching in parallel with loading a tab that needs the roster. */
+export async function preloadProfiles(): Promise<void> {
+  await loadProfiles().catch((err) => { console.error('[preloadProfiles]', err); });
 }
 
 export function useAllProfiles(enabled = true) {
@@ -148,20 +148,20 @@ export function useAllProfiles(enabled = true) {
     }
     return [];
   });
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => enabled && !memCache?.profiles.length);
 
   useEffect(() => {
     if (!enabled) return;
 
-    // Check if cache is still fresh — skip network call if so
-    const isFresh = memCache !== null && Date.now() - memCache.at < CACHE_TTL_MS;
-    if (isFresh) return;
-
     let cancelled = false;
     // Only show a loading spinner when there is no cached data at all.
-    if (!memCache || memCache.profiles.length === 0) setLoading(true);
+    if (!memCache?.profiles.length) {
+      queueMicrotask(() => {
+        if (!cancelled) setLoading(true);
+      });
+    }
 
-    fetchAndCache()
+    loadProfiles()
       .then((p) => {
         if (cancelled) return;
         setProfiles(p);

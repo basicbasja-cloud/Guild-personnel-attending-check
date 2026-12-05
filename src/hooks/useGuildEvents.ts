@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
+import { withDbTiming } from '../lib/dbTiming';
 import type { GuildEvent } from '../types';
 
 const CACHE_KEY = 'gwm_events_v1';
@@ -34,11 +35,12 @@ async function fetchEvents(): Promise<GuildEvent[]> {
   if (activeFetch) return activeFetch;
 
   const request = (async () => {
-    const { data, error } = await supabase
+    const { data, error } = await withDbTiming('GET', 'guild_events.list', (signal) => supabase
       .from('guild_events')
       .select('*')
       .order('event_date', { ascending: true, nullsFirst: false })
-      .limit(500);
+      .limit(500)
+      .abortSignal(signal));
     if (error) throw error;
     const events = (data ?? []) as GuildEvent[];
     writeCache(events);

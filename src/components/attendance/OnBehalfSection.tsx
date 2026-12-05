@@ -4,6 +4,7 @@ import { STATUS_OPTIONS } from '../../constants/attendance';
 import type { Profile, AttendanceStatus } from '../../types';
 
 interface OnBehalfSectionProps {
+  loadOnDemand?: boolean;
   currentUserId: string;
   /** Map from user_id → { status, set_by_profile? } */
   attendanceByUserId: ReadonlyMap<
@@ -16,12 +17,14 @@ interface OnBehalfSectionProps {
 }
 
 export function OnBehalfSection({
+  loadOnDemand = false,
   currentUserId,
   attendanceByUserId,
   setStatus,
   promptSuffix,
 }: OnBehalfSectionProps) {
-  const { profiles } = useAllProfiles();
+  const [showMembers, setShowMembers] = useState(!loadOnDemand);
+  const { profiles, loading } = useAllProfiles(showMembers);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Profile | null>(null);
   const [submitting, setSubmitting] = useState<string | null>(null);
@@ -46,6 +49,20 @@ export function OnBehalfSection({
 
   const promptText = `Set attendance for another member${promptSuffix ? ` ${promptSuffix}` : '.'}`;
 
+  if (!showMembers) {
+    return (
+      <button
+        type="button"
+        onClick={() => setShowMembers(true)}
+        className="flex min-h-12 w-full items-center gap-2 rounded-2xl border border-indigo-800/60 bg-slate-900 px-5 py-3 text-left text-sm font-bold text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-400"
+      >
+        <span aria-hidden="true">👥</span>
+        <span>Set On Behalf</span>
+        <span aria-hidden="true" className="ml-auto text-slate-400">›</span>
+      </button>
+    );
+  }
+
   if (!selected) {
     return (
       <div className="bg-slate-900 rounded-2xl border border-indigo-800/60 p-5">
@@ -63,7 +80,9 @@ export function OnBehalfSection({
         />
         <div className="max-h-52 overflow-y-auto space-y-1 pr-0.5">
           {filtered.length === 0 && (
-            <p className="text-slate-500 text-xs text-center py-4">No members found.</p>
+            <p role="status" className="text-slate-400 text-xs text-center py-4">
+              {loading ? 'Loading members…' : 'No members found.'}
+            </p>
           )}
           {filtered.map((p) => {
             const att = attendanceByUserId.get(p.id);

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
+import { withDbTiming } from '../../lib/dbTiming';
 import type { Profile } from '../../types';
 import { useClassCatalog } from '../../contexts/ClassCatalogContext';
 import { evictProfileFromCache, upsertProfileInCache } from '../../hooks/useAllProfiles';
@@ -10,6 +11,14 @@ interface AdminModePageProps {
 }
 
 type RoleOption = 'member' | 'management' | 'super_manager';
+type AdminSection = 'members' | 'classes' | 'keys';
+type MemberFilter = 'all' | 'active' | 'disabled' | 'management';
+
+const ADMIN_SECTIONS: { id: AdminSection; label: string }[] = [
+  { id: 'members', label: 'Members' },
+  { id: 'classes', label: 'Classes' },
+  { id: 'keys', label: 'Access Keys' },
+];
 
 function getRole(profile: Profile): RoleOption {
   if (profile.is_super_manager) return 'super_manager';
@@ -35,14 +44,6 @@ function toFriendlyAdminError(message: string | undefined) {
   return message;
 }
 
-async function withTimeout<T>(promise: PromiseLike<T>, timeoutMs = 10000): Promise<T> {
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('Request timed out. Please try again.')), timeoutMs);
-  });
-
-  return Promise.race([promise, timeoutPromise]);
-}
-
 export function AdminModePage({ userId }: AdminModePageProps) {
   const { classCatalog, refreshClassCatalog } = useClassCatalog();
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -62,6 +63,12 @@ export function AdminModePage({ userId }: AdminModePageProps) {
   const [classSaving, setClassSaving] = useState(false);
   const [generatedKey, setGeneratedKey] = useState<string | null>(null);
   const [generatingKey, setGeneratingKey] = useState(false);
+  const [copyMessage, setCopyMessage] = useState('');
+  const [section, setSection] = useState<AdminSection>('members');
+  const [keysViewed, setKeysViewed] = useState(false);
+  const [memberSearch, setMemberSearch] = useState('');
+  const [memberFilter, setMemberFilter] = useState<MemberFilter>('all');
+  const unlockPending = useRef(false);
 
   const {
     keys: accessKeys,
@@ -70,9 +77,19 @@ export function AdminModePage({ userId }: AdminModePageProps) {
     generateKey,
     deactivateKey,
     getKeyStatus,
-  } = useAccessKeys(storedPin);
+  } = useAccessKeys(storedPin, keysViewed);
 
   const hasPinLength = useMemo(() => /^\d{6}$/.test(pin), [pin]);
+  const visibleProfiles = useMemo(() => {
+    const query = memberSearch.trim().toLocaleLowerCase();
+    return profiles.filter((profile) => {
+      if (memberFilter === 'active' && profile.is_disabled) return false;
+      if (memberFilter === 'disabled' && !profile.is_disabled) return false;
+      if (memberFilter === 'management' && !(profile.is_management || profile.is_super_manager || profile.is_admin)) return false;
+      return !query || [profile.username, profile.character_name, profile.character_class]
+        .some((value) => value?.toLocaleLowerCase().includes(query));
+    });
+  }, [profiles, memberSearch, memberFilter]);
 
   const loadProfiles = useCallback(async () => {
     if (!isUnlocked) return;
@@ -80,19 +97,17 @@ export function AdminModePage({ userId }: AdminModePageProps) {
     setAdminLoading(true);
     setAdminError(null);
 
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .order('username', { ascending: true });
-
-    if (error) {
-      setAdminError(error.message);
+    try {
+      const { data, error } = await withDbTiming('GET', 'profiles.admin', (signal) =>
+        supabase.from('profiles').select('*').order('username', { ascending: true }).abortSignal(signal)
+      );
+      if (error) throw error;
+      setProfiles((data as Profile[]) ?? []);
+    } catch (error) {
+      setAdminError((error as { message?: string }).message ?? 'Failed to load members');
+    } finally {
       setAdminLoading(false);
-      return;
     }
-
-    setProfiles((data as Profile[]) ?? []);
-    setAdminLoading(false);
   }, [isUnlocked]);
 
   useEffect(() => {
@@ -100,28 +115,28 @@ export function AdminModePage({ userId }: AdminModePageProps) {
   }, [loadProfiles]);
 
   const handleUnlock = useCallback(async () => {
+    if (unlockPending.current) return;
     if (!hasPinLength) {
       setPinError('PIN must be exactly 6 digits.');
       return;
     }
 
+    unlockPending.current = true;
     setPinError(null);
     setUnlocking(true);
     let data: boolean | null = null;
     let errorMessage: string | undefined;
 
     try {
-      const rpcPromise = supabase
-        .rpc('verify_admin_pin', {
-          provided_pin: pin,
-        })
-        .then((result) => result as { data: boolean | null; error: { message: string } | null });
-
-      const result = await withTimeout(rpcPromise, 12000);
+      const result = await withDbTiming('POST', 'verify_admin_pin', (signal) =>
+        supabase.rpc('verify_admin_pin', { provided_pin: pin }).abortSignal(signal), 12_000
+      );
       data = result.data as boolean | null;
       errorMessage = result.error?.message;
     } catch (error) {
       errorMessage = error instanceof Error ? error.message : 'Admin verification failed.';
+    } finally {
+      unlockPending.current = false;
     }
 
     if (errorMessage || !data) {
@@ -137,12 +152,6 @@ export function AdminModePage({ userId }: AdminModePageProps) {
     setPin('');
     setUnlocking(false);
   }, [hasPinLength, pin]);
-
-  useEffect(() => {
-    if (pin.length === 6 && !unlocking) {
-      handleUnlock();
-    }
-  }, [handleUnlock, pin, unlocking]);
 
   const handlePinChange = (value: string) => {
     const nextPin = value.replace(/\D/g, '').slice(0, 6);
@@ -265,115 +274,103 @@ export function AdminModePage({ userId }: AdminModePageProps) {
     setStoredPin('');
     setPin('');
     setPinError(null);
+    setConfirmDeleteId(null);
+    setGeneratedKey(null);
+    setCopyMessage('');
+    setKeysViewed(false);
+    setSection('members');
   };
 
   if (!isUnlocked) {
     return (
-      <div className="max-w-2xl mx-auto p-4 pt-6">
-        <div className="bg-slate-900 rounded-2xl border border-slate-700 p-6 md:p-8">
-          <div className="mb-6">
-            <h2 className="text-white font-bold text-2xl mb-2">Admin Mode</h2>
-            <p className="text-slate-400 text-sm">
-              Enter the 6-digit PIN to unlock role management. Access continues automatically after the sixth digit.
-            </p>
+      <div className="mx-auto max-w-md p-3 pt-6 sm:p-6">
+        <form
+          className="workspace-panel flex flex-col gap-4 p-5 sm:p-7"
+          onSubmit={(event) => { event.preventDefault(); void handleUnlock(); }}
+        >
+          <div>
+            <h2 className="text-xl font-bold text-white">Unlock admin tools</h2>
+            <p className="mt-2 text-sm text-slate-400">Enter the six-digit PIN to manage members, classes and access keys.</p>
           </div>
-
-          <label className="block mb-3 text-slate-300 text-sm font-medium">6-digit admin PIN</label>
-          <input
-            type="password"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            value={pin}
-            onChange={(event) => handlePinChange(event.target.value)}
-            maxLength={6}
-            placeholder="Enter 6-digit PIN"
-            className="w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-indigo-500 mb-3"
-            aria-label="Admin PIN"
-            autoFocus
-          />
-
-          <div
-            className="grid grid-cols-6 gap-2 mb-4"
-          >
-            {Array.from({ length: 6 }).map((_, index) => (
-              <label key={index} className="cursor-text">
-                <span className="sr-only">PIN digit {index + 1}</span>
-                <div className="h-14 rounded-xl border border-slate-600 bg-slate-800 flex items-center justify-center text-white text-xl font-bold tracking-widest">
-                  {pin[index] ? '•' : ''}
-                </div>
-              </label>
-            ))}
-          </div>
-
-          <button
-            onClick={() => {
-              void handleUnlock();
-            }}
-            disabled={!hasPinLength || unlocking}
-            className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold py-2 rounded-lg transition-colors mb-4"
-          >
-            {unlocking ? 'Unlocking…' : 'Unlock Admin Mode'}
+          <label className="flex flex-col gap-2 text-sm font-semibold text-slate-300">
+            Admin PIN
+            <input
+              type="password"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              value={pin}
+              onChange={(event) => handlePinChange(event.target.value)}
+              maxLength={6}
+              required
+              disabled={unlocking}
+              placeholder="Enter 6-digit PIN"
+              className="workspace-field text-lg tracking-widest"
+            />
+          </label>
+          {pinError && <p role="alert" className="text-sm text-red-300">{pinError}</p>}
+          <button type="submit" disabled={!hasPinLength || unlocking} className="workspace-button workspace-button--primary">
+            {unlocking ? 'Verifying PIN…' : 'Unlock Admin Mode'}
           </button>
-
-          {unlocking && (
-            <p className="text-slate-400 text-xs mb-3">Verifying admin PIN…</p>
-          )}
-
-          <p className="text-slate-500 text-xs mb-4">Type or paste digits. Validation runs automatically at 6 digits, and the PIN stays only in this tab session.</p>
-
-          {pinError && (
-            <div className="bg-red-900/40 border border-red-700 rounded-lg p-3 text-red-300 text-sm">
-              {pinError}
-            </div>
-          )}
-        </div>
+        </form>
       </div>
     );
   }
 
   return (
-    <div className="max-w-5xl mx-auto p-3 sm:p-4 pt-6">
-      <div className="bg-slate-900 rounded-2xl border border-slate-700 p-4 mb-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4">
-          <div>
-            <h2 className="text-white font-bold text-lg">Admin Mode</h2>
-            <p className="text-slate-400 text-sm">
-              Manually assign member, management, super manager, or admin access.
-            </p>
-          </div>
-          <div className="flex items-center gap-2 self-start sm:self-auto">
-            <button
-              onClick={() => loadProfiles()}
-              disabled={adminLoading}
-              className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-sm px-3 py-2 rounded-lg transition-colors"
-            >
-              {adminLoading ? 'Refreshing…' : 'Refresh'}
+    <div className="mx-auto max-w-6xl space-y-4 p-3 sm:p-6">
+      <div className="admin-navigation workspace-panel flex flex-wrap items-center justify-between gap-2 p-2">
+        <div role="group" aria-label="Admin section" className="flex flex-wrap gap-1">
+          {ADMIN_SECTIONS.map(({ id, label }) => (
+            <button key={id} type="button" onClick={() => { setSection(id); if (id === 'keys') setKeysViewed(true); }} aria-pressed={section === id}
+              className={`workspace-button border-transparent ${section === id ? 'workspace-button--primary' : ''}`}>
+              {label}
             </button>
-            <button
-              onClick={handleLock}
-              className="bg-amber-700 hover:bg-amber-600 text-amber-100 text-sm px-3 py-2 rounded-lg transition-colors"
-            >
-              Lock
-            </button>
-          </div>
+          ))}
         </div>
+        <button type="button" onClick={handleLock} aria-label="Lock Admin" className="workspace-button">
+          <span className="sm:hidden">Lock</span><span className="hidden sm:inline">Lock Admin</span>
+        </button>
+      </div>
 
         {adminError && (
-          <div className="bg-red-900/40 border border-red-700 rounded-lg p-3 mb-4 text-red-300 text-sm">
+          <div role="alert" className="bg-red-900/40 border border-red-700 rounded-lg p-3 text-red-300 text-sm">
             {adminError}
           </div>
         )}
 
-        <div className="space-y-2">
-          {profiles.map((listedProfile) => (
+      {section === 'members' && (
+      <section className="workspace-panel p-3 sm:p-5" aria-labelledby="admin-members-heading">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-baseline gap-2">
+            <h2 id="admin-members-heading" className="text-lg font-bold text-white">Members</h2>
+            <span className="text-xs tabular-nums text-slate-400">{visibleProfiles.length} of {profiles.length}</span>
+          </div>
+          <button type="button" className="workspace-button" onClick={() => void loadProfiles()} disabled={adminLoading}>
+            {adminLoading ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
+        <div className="mb-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+          <input type="search" className="workspace-field" value={memberSearch} onChange={(event) => setMemberSearch(event.target.value)}
+            placeholder="Search name, character or class" aria-label="Search members" />
+          <select className="workspace-field" value={memberFilter} onChange={(event) => setMemberFilter(event.target.value as MemberFilter)} aria-label="Filter members">
+            <option value="all">All members</option>
+            <option value="active">Active</option>
+            <option value="disabled">Disabled</option>
+            <option value="management">Management</option>
+          </select>
+        </div>
+        <div className="divide-y divide-slate-700">
+          {visibleProfiles.length === 0 && <p role="status" className="py-6 text-center text-sm text-slate-400">{adminLoading ? 'Loading members…' : 'No matching members.'}</p>}
+          {visibleProfiles.map((listedProfile) => (
             <div
               key={listedProfile.id}
-              className="bg-slate-800/70 border border-slate-700 rounded-xl px-4 py-3 flex flex-col gap-3"
+              className="flex flex-col gap-3 py-3"
             >
               <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                 <div className="min-w-0">
                   <p className="text-white font-medium truncate">
                     {listedProfile.username}
+                    {listedProfile.id === userId && <span className="ml-2 text-xs font-normal text-slate-400">You</span>}
                     {listedProfile.is_disabled === true && (
                       <span className="ml-2 text-xs text-slate-300 bg-slate-700 border border-slate-600 rounded-full px-2 py-0.5 align-middle">
                         🚫 Disabled
@@ -386,16 +383,11 @@ export function AdminModePage({ userId }: AdminModePageProps) {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  {listedProfile.id === userId && (
-                    <span className="text-xs text-amber-300 bg-amber-900/40 border border-amber-700 rounded-full px-2 py-1">
-                      Current account
-                    </span>
-                  )}
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => handleToggleDisabled(listedProfile)}
                     disabled={togglingDisabledId === listedProfile.id}
-                    className={`text-xs px-3 py-2 rounded-lg border transition-colors disabled:opacity-50 ${
+                    className={`min-h-11 text-xs px-3 py-2 rounded-lg border transition-colors disabled:opacity-50 ${
                       listedProfile.is_disabled === true
                         ? 'bg-emerald-900/40 border-emerald-800 text-emerald-300 hover:bg-emerald-800/60'
                         : 'bg-amber-900/40 border-amber-800 text-amber-300 hover:bg-amber-800/60'
@@ -413,10 +405,11 @@ export function AdminModePage({ userId }: AdminModePageProps) {
                         : 'Disable'}
                   </button>
                   <select
+                    aria-label={`Role for ${listedProfile.username}`}
                     value={getRole(listedProfile)}
                     onChange={(event) => handleRoleChange(listedProfile, event.target.value as RoleOption)}
                     disabled={savingRoleId === listedProfile.id}
-                    className="bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="workspace-field"
                   >
                     <option value="member">Member</option>
                     <option value="management">Management</option>
@@ -426,7 +419,7 @@ export function AdminModePage({ userId }: AdminModePageProps) {
                     <button
                       onClick={() => setConfirmDeleteId(listedProfile.id)}
                       disabled={deletingId === listedProfile.id}
-                      className="text-xs px-3 py-2 rounded-lg bg-red-900/40 border border-red-800 text-red-300 hover:bg-red-800/60 transition-colors disabled:opacity-50"
+                      className="workspace-button workspace-button--danger"
                     >
                       Delete
                     </button>
@@ -460,9 +453,11 @@ export function AdminModePage({ userId }: AdminModePageProps) {
             </div>
           ))}
         </div>
-      </div>
+      </section>
+      )}
 
-      <div className="bg-slate-900 rounded-2xl border border-slate-700 p-4 mb-6">
+      {section === 'classes' && (
+      <section className="workspace-panel p-3 sm:p-5">
         <h3 className="text-white font-bold text-base mb-2">Class Catalog</h3>
         <p className="text-slate-400 text-sm mb-4">
           Add new classes for future updates and assign their color badges.
@@ -474,19 +469,19 @@ export function AdminModePage({ userId }: AdminModePageProps) {
             value={newClassName}
             onChange={(event) => setNewClassName(event.target.value)}
             placeholder="Class name (e.g. Shadowcaster)"
-            className="bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+            className="workspace-field"
           />
           <input
             type="color"
             value={newClassColor}
             onChange={(event) => setNewClassColor(event.target.value.toUpperCase())}
-            className="h-10 w-full md:w-14 rounded-lg border border-slate-600 bg-slate-800 p-1"
+            className="h-11 w-full md:w-14 rounded-lg border border-slate-600 bg-slate-800 p-1"
             title="Class color"
           />
           <button
             onClick={handleAddClass}
             disabled={classSaving}
-            className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm px-4 py-2 rounded-lg"
+            className="workspace-button workspace-button--primary"
           >
             {classSaving ? 'Adding…' : 'Add class'}
           </button>
@@ -503,10 +498,11 @@ export function AdminModePage({ userId }: AdminModePageProps) {
             </span>
           ))}
         </div>
-      </div>
+      </section>
+      )}
 
-      {/* Access Keys Section */}
-      <div className="bg-slate-900 rounded-2xl border border-slate-700 p-4 mb-6">
+      {section === 'keys' && (
+      <section className="workspace-panel p-3 sm:p-5">
         <h3 className="text-white font-bold text-base mb-2">Access Keys</h3>
         <p className="text-slate-400 text-sm mb-4">
           Generate 6-digit keys for new members. Each key expires 14 days after creation. You can deactivate keys anytime.
@@ -524,12 +520,13 @@ export function AdminModePage({ userId }: AdminModePageProps) {
             onClick={async () => {
               setGeneratingKey(true);
               setGeneratedKey(null);
+              setCopyMessage('');
               const code = await generateKey();
               if (code) setGeneratedKey(code);
               setGeneratingKey(false);
             }}
             disabled={generatingKey}
-            className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm px-4 py-2 rounded-lg transition-colors"
+            className="workspace-button workspace-button--primary"
           >
             {generatingKey ? 'Generating…' : 'Generate Key'}
           </button>
@@ -539,76 +536,54 @@ export function AdminModePage({ userId }: AdminModePageProps) {
               <span className="text-emerald-400 text-sm font-medium">New key:</span>
               <span className="text-white text-lg font-mono font-bold tracking-widest">{generatedKey}</span>
               <button
-                onClick={() => {
-                  navigator.clipboard.writeText(generatedKey).catch(() => {});
-                  setGeneratedKey(null);
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(generatedKey);
+                    setCopyMessage('Copied');
+                  } catch {
+                    setCopyMessage('Select the code to copy it manually.');
+                  }
                 }}
                 className="text-xs text-indigo-400 hover:text-indigo-300 ml-2"
               >
-                Copy & Dismiss
+                Copy key
               </button>
             </div>
           )}
         </div>
+        {copyMessage && <p role="status" className="mb-3 text-sm text-slate-300">{copyMessage}</p>}
 
-        {/* Key List */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-slate-400 text-xs uppercase tracking-wider border-b border-slate-700">
-                <th className="text-left py-2 pr-4">Key</th>
-                <th className="text-left py-2 pr-4">Status</th>
-                <th className="text-left py-2 pr-4">Created</th>
-                <th className="text-left py-2 pr-4">Expires</th>
-                <th className="text-right py-2">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {accessKeysLoading ? (
-                <tr>
-                  <td colSpan={5} className="py-4 text-center text-slate-500">Loading keys…</td>
-                </tr>
-              ) : accessKeys.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-4 text-center text-slate-500">No keys generated yet.</td>
-                </tr>
-              ) : (
-                accessKeys.map((key) => {
-                  const status = getKeyStatus(key);
-                  return (
-                    <tr key={key.id} className="border-b border-slate-800">
-                      <td className="py-3 pr-4">
-                        <span className="font-mono text-white">{key.key_code}</span>
-                      </td>
-                      <td className="py-3 pr-4">
-                        <span className={`text-xs font-medium ${status.color}`}>{status.label}</span>
-                      </td>
-                      <td className="py-3 pr-4 text-slate-300 whitespace-nowrap">
-                        {new Date(key.created_at).toLocaleDateString()}
-                      </td>
-                      <td className="py-3 pr-4 text-slate-300 whitespace-nowrap">
-                        {new Date(key.expires_at).toLocaleDateString()}
-                      </td>
-                      <td className="py-3 text-right">
-                        {key.is_active && new Date(key.expires_at) > new Date() && (
-                          <button
-                            onClick={async () => {
-                              await deactivateKey(key.id);
-                            }}
-                            className="text-xs px-3 py-1.5 rounded-lg bg-red-900/40 border border-red-800 text-red-300 hover:bg-red-800/60 transition-colors"
-                          >
-                            Deactivate
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+        {accessKeysLoading ? (
+          <p role="status" className="py-4 text-sm text-slate-400">Loading keys…</p>
+        ) : accessKeys.length === 0 ? (
+          <p className="py-4 text-sm text-slate-400">No keys generated yet.</p>
+        ) : (
+          <ul className="divide-y divide-slate-700">
+            {accessKeys.map((key) => {
+              const status = getKeyStatus(key);
+              return (
+                <li key={key.id} className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 py-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold tracking-wider text-white">{key.key_code}</span>
+                      <span className={`text-xs font-medium ${status.color}`}>{status.label}</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Created {new Date(key.created_at).toLocaleDateString()} · Expires {new Date(key.expires_at).toLocaleDateString()}
+                    </p>
+                  </div>
+                  {status.label === 'Active' && (
+                    <button type="button" className="workspace-button workspace-button--danger" onClick={() => void deactivateKey(key.id)}>
+                      Deactivate
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+      )}
     </div>
   );
 }

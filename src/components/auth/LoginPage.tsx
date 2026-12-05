@@ -16,22 +16,24 @@ export function LoginPage({ onLogin, onGoogleLogin, showGoogleLogin = false, err
   const showInAppBrowserWarning = isInAppBrowser();
 
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
+    <div className="login-shell">
+      <div className="login-layout">
         {/* Logo / Title */}
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-indigo-600 mb-4 shadow-lg shadow-indigo-900/50">
-            <span className="text-4xl">⚔️</span>
+        <div className="login-brand">
+          <div className="login-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m12 3 7 3v5c0 4.5-2.6 7.7-7 10-4.4-2.3-7-5.5-7-10V6l7-3ZM9 12l2 2 4-5" />
+            </svg>
           </div>
-          <h1 className="text-3xl font-bold text-white mb-2">Guild War Manager</h1>
-          <p className="text-slate-400">Attendance check &amp; party organizer</p>
+          <h1>Guild War Manager</h1>
+          <p>War attendance, party assignments, and league strategy for your guild.</p>
         </div>
 
         {/* Card */}
-        <div className="bg-slate-900 rounded-2xl border border-slate-700 p-8 shadow-xl">
+        <div className="workspace-panel p-5 sm:p-7">
           <h2 className="text-white font-semibold text-lg mb-2">Sign in to continue</h2>
           <p className="text-slate-400 text-sm mb-6">
-            Use your Discord account to join the guild roster and submit your attendance.
+            Sign in with the account you use for your guild.
           </p>
 
 
@@ -95,9 +97,6 @@ export function LoginPage({ onLogin, onGoogleLogin, showGoogleLogin = false, err
           )}
         </div>
 
-        <p className="text-center text-slate-600 text-xs mt-6">
-          Guild War Manager · Only guild members can access this app
-        </p>
       </div>
     </div>
   );

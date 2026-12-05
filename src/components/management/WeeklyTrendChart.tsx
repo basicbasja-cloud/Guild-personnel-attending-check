@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 interface RawAttendanceRow {
   user_id: string;
@@ -10,67 +10,120 @@ interface WeeklyTrendChartProps {
   weeks: string[];
   rows: RawAttendanceRow[];
   onBarClick?: (weekStart: string) => void;
+  startAtLatest?: boolean;
 }
 
-const MAX_BAR_HEIGHT = 100; // px
+const MAX_BAR_HEIGHT = 100;
+const MIN_WEEK_WIDTH = 41;
 
-/**
- * Pure CSS bar chart showing attendance rate per week over the last 12 weeks.
- * Each bar shows join (green), maybe (amber), not_join (red) stacked.
- */
-export function WeeklyTrendChart({ weeks, rows, onBarClick }: WeeklyTrendChartProps) {
+export function WeeklyTrendChart({ weeks, rows, onBarClick, startAtLatest = false }: WeeklyTrendChartProps) {
+  const titleId = useId();
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [scroll, setScroll] = useState({ offset: 0, limit: 0 });
+
   const weeklyData = useMemo(() => {
-    const reversed = [...weeks].reverse();
-    return reversed.map((week) => {
-      const weekRows = rows.filter((r) => r.week_start === week);
-      return {
-        week,
-        weekLabel: week.slice(5), // Show MM-DD
-        join: weekRows.filter((r) => r.status === 'join').length,
-        maybe: weekRows.filter((r) => r.status === 'maybe').length,
-        notJoin: weekRows.filter((r) => r.status === 'not_join').length,
-      };
+    const byWeek = new Map<string, { join: number; maybe: number; not_join: number }>();
+    for (const week of weeks) byWeek.set(week, { join: 0, maybe: 0, not_join: 0 });
+    for (const { week_start, status } of rows) {
+      const counts = byWeek.get(week_start);
+      if (counts && (status === 'join' || status === 'maybe' || status === 'not_join')) counts[status]++;
+    }
+    return [...byWeek].reverse().map(([week, counts]) => {
+      const { join, maybe, not_join: notJoin } = counts;
+      return { week, join, maybe, notJoin, total: join + maybe + notJoin };
     });
   }, [weeks, rows]);
 
-  const maxVal = Math.max(...weeklyData.map((w) => w.join + w.maybe + w.notJoin), 1);
+  const maxVal = weeklyData.reduce((max, week) => Math.max(max, week.total), 0);
+  const hasData = maxVal > 0;
+
+  function updateScroll(viewport: HTMLDivElement) {
+    const limit = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+    const offset = Math.min(limit, Math.max(0, Math.round(viewport.scrollLeft)));
+    setScroll((current) => current.limit === limit && current.offset === offset ? current : { offset, limit });
+  }
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const track = trackRef.current;
+    if (!viewport || !track) return;
+    if (startAtLatest) viewport.scrollLeft = viewport.scrollWidth;
+    const observer = new ResizeObserver(() => updateScroll(viewport));
+    observer.observe(viewport);
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, [startAtLatest, weeklyData.length, hasData]);
 
   return (
-    <div className="bg-slate-900 rounded-xl border border-slate-700 p-4">
-      <h3 className="text-white font-semibold text-sm mb-4">📈 Weekly Attendance Trend</h3>
-      {weeklyData.every((w) => w.join + w.maybe + w.notJoin === 0) ? (
+    <div className="min-w-0 bg-slate-900 rounded-xl border border-slate-700 p-4">
+      <h3 id={titleId} className="text-white font-semibold text-sm mb-4">Weekly Attendance Trend</h3>
+      {!hasData ? (
         <p className="text-slate-500 text-sm py-8 text-center">No attendance data for the last {weeks.length} weeks.</p>
       ) : (
-        <div className="overflow-x-auto sm:overflow-visible -mx-1 sm:mx-0 px-1 sm:px-0">
-          <div className="flex items-end gap-1.5 min-w-[500px] sm:min-w-0" style={{ height: MAX_BAR_HEIGHT }}>
-          {weeklyData.map((w) => {
-            const total = w.join + w.maybe + w.notJoin;
-            const barPx = Math.max(Math.round((total / maxVal) * MAX_BAR_HEIGHT), 2);
-            const joinPx = total > 0 ? Math.round((w.join / total) * barPx) : 0;
-            const maybePx = total > 0 ? Math.round((w.maybe / total) * barPx) : 0;
-            const notJoinPx = total > 0 ? Math.round((w.notJoin / total) * barPx) : 0;
-            return (
-              <div key={w.week} className="flex-1 flex flex-col items-center gap-1 group relative">
-                <div
-                  onClick={() => onBarClick?.(w.week)}
-                  className={`w-full flex flex-col-reverse rounded-t-sm overflow-hidden transition-all group-hover:opacity-80 ${onBarClick ? 'cursor-pointer' : ''}`}
-                  style={{ height: barPx }}>
-                  {notJoinPx > 0 && <div style={{ height: notJoinPx }} className="bg-red-600/70 w-full shrink-0" />}
-                  {maybePx > 0 && <div style={{ height: maybePx }} className="bg-amber-600/70 w-full shrink-0" />}
-                  {joinPx > 0 && <div style={{ height: joinPx }} className="bg-emerald-600/70 w-full shrink-0" />}
-                </div>
-                {/* Tooltip */}
-                <div className="absolute -top-8 left-1/2 -translate-x-1/2 bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-white whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity z-10 pointer-events-none">
-                  ✅{w.join} 🤔{w.maybe} ❌{w.notJoin}
-                </div>
-                <span className="text-[10px] text-slate-500 truncate w-full text-center">{w.weekLabel}</span>
-              </div>
-            );
-          })}
+        <>
+          <div
+            ref={viewportRef}
+            role="region"
+            aria-labelledby={titleId}
+            tabIndex={0}
+            onScroll={(event) => updateScroll(event.currentTarget)}
+            className="min-w-0 overflow-x-auto overscroll-x-contain"
+          >
+            <div
+              ref={trackRef}
+              className="flex items-end gap-1.5 px-1 pb-1"
+              style={{ minWidth: `max(100%, ${weeklyData.length * MIN_WEEK_WIDTH}px)`, height: MAX_BAR_HEIGHT + 26 }}
+            >
+              {weeklyData.map(({ week, join, maybe, notJoin, total }) => {
+                const detail = `${week}, ${join} join, ${maybe} maybe, ${notJoin} can't join`;
+                return (
+                  <button
+                    type="button"
+                    key={week}
+                    disabled={!onBarClick}
+                    onClick={() => onBarClick?.(week)}
+                    title={detail}
+                    aria-label={detail}
+                    className="flex h-full min-w-0 flex-1 flex-col justify-end gap-1 rounded-sm text-center enabled:hover:opacity-80"
+                  >
+                    <span
+                      className="flex w-full flex-col-reverse overflow-hidden rounded-t-sm bg-slate-700/50"
+                      style={{ height: Math.max(2, (total / maxVal) * MAX_BAR_HEIGHT) }}
+                    >
+                      <span className="bg-red-600/70" style={{ flexGrow: notJoin }} />
+                      <span className="bg-amber-600/70" style={{ flexGrow: maybe }} />
+                      <span className="bg-emerald-600/70" style={{ flexGrow: join }} />
+                    </span>
+                    <span className="text-[11px] tabular-nums text-slate-400">{week.slice(5)}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+          {scroll.limit > 0 && (
+            <div className="mt-2 flex items-center gap-2 text-[11px] text-slate-400">
+              <span aria-hidden="true">Oldest</span>
+              <input
+                type="range"
+                aria-label="Scroll through weeks"
+                className="min-w-0 flex-1 accent-[var(--workspace-accent)]"
+                min={0}
+                max={scroll.limit}
+                value={scroll.offset}
+                onChange={(event) => {
+                  const viewport = viewportRef.current;
+                  if (!viewport) return;
+                  viewport.scrollLeft = Number(event.currentTarget.value);
+                  updateScroll(viewport);
+                }}
+              />
+              <span aria-hidden="true">Latest</span>
+            </div>
+          )}
+        </>
       )}
-      <div className="flex items-center gap-4 mt-3 text-xs text-slate-400">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-xs text-slate-400">
         <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-emerald-600/70" /> Join</span>
         <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-amber-600/70" /> Maybe</span>
         <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-red-600/70" /> Can't Join</span>

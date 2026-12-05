@@ -511,6 +511,10 @@ export function ManagementPage({ userId, canEdit }: ManagementPageProps) {
             <div className="text-center py-20 text-slate-400 text-sm">
               Could not load this week&apos;s war setup. Use Retry above.
             </div>
+          ) : war.loading ? (
+            <div role="status" className="py-20 text-center text-sm text-slate-400">
+              Loading war setup…
+            </div>
           ) : (
             <div className="text-center py-20">
               <div className="text-6xl mb-4">⚔️</div>

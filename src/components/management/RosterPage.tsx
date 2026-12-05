@@ -1,9 +1,13 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { format, addWeeks } from 'date-fns';
 import { useAttendance } from '../../hooks/useAttendance';
 import { useAllProfiles } from '../../hooks/useAllProfiles';
+import { preloadProfilePage } from '../../hooks/useProfilePage';
 import { AttendanceList } from './AttendanceList';
-import { ProfilePage } from '../profile/ProfilePage';
+
+const ProfilePage = lazy(() =>
+  import('../profile/ProfilePage').then((module) => ({ default: module.ProfilePage }))
+);
 
 interface RosterPageProps {
   userId: string;
@@ -49,17 +53,26 @@ export function RosterPage({ userId, isManagement }: RosterPageProps) {
         weekStartStr={weekStartStr}
         allProfiles={allProfiles}
         profilesLoading={profilesLoading}
-        onMemberClick={setSelectedProfileId}
+        onMemberClick={(id) => {
+          void preloadProfilePage(id);
+          setSelectedProfileId(id);
+        }}
       />
 
       {selectedProfileId && (
-        <ProfilePage
-          userId={selectedProfileId}
-          currentUserId={userId}
-          isManagement={isManagement}
-          readOnly={true}
-          onClose={() => setSelectedProfileId(null)}
-        />
+        <Suspense fallback={
+          <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-slate-950/70 text-sm text-slate-200">
+            Loading profile…
+          </div>
+        }>
+          <ProfilePage
+            userId={selectedProfileId}
+            currentUserId={userId}
+            isManagement={isManagement}
+            readOnly={true}
+            onClose={() => setSelectedProfileId(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

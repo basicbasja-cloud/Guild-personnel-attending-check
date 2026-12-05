@@ -6,6 +6,12 @@ import { OnBehalfSection } from './OnBehalfSection';
 import type { AttendanceStatus, Profile } from '../../types';
 import { useClassCatalog } from '../../contexts/ClassCatalogContext';
 
+const STATUS_PATHS: Record<AttendanceStatus, string> = {
+  join: 'm5 12 4 4L19 6',
+  not_join: 'm6 6 12 12M18 6 6 18',
+  maybe: 'M8 8a4 4 0 0 1 8 0c0 3-4 3.5-4 6m0 4h.01',
+};
+
 interface AttendancePageProps {
   profile: Profile;
   onUpdateProfile: (updates: Partial<Pick<Profile, 'character_name' | 'character_class' | 'main_skill_name' | 'main_skill_level' | 'sub_skill_name' | 'sub_skill_level'>>) => Promise<unknown>;
@@ -61,14 +67,16 @@ export function AttendancePage({ profile, onUpdateProfile }: AttendancePageProps
   const weekLabel = format(currentWeekStart, "EEEE MMM dd, yyyy");
 
   return (
-    <div className="max-w-lg mx-auto p-4 pt-6">
+    <div className="attendance-layout mx-auto max-w-6xl p-3 sm:p-6">
       {/* Week selector */}
-      <div className="flex items-center justify-between mb-6 gap-2">
+      <div className="attendance-week workspace-panel flex items-center justify-between gap-2 p-2">
         <button
+          type="button"
+          aria-label="Previous week"
           onClick={() => setWeekOffset((w) => w - 1)}
           className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors touch-manipulation"
         >
-          ◀
+          ‹
         </button>
         <div className="text-center min-w-0 flex-1">
           <p className="text-white font-semibold text-sm sm:text-base">{weekLabel}</p>
@@ -77,17 +85,19 @@ export function AttendancePage({ profile, onUpdateProfile }: AttendancePageProps
           )}
         </div>
         <button
+          type="button"
+          aria-label="Next week"
           onClick={() => setWeekOffset((w) => w + 1)}
           className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors touch-manipulation"
         >
-          ▶
+          ›
         </button>
       </div>
 
       {/* Attendance card */}
-      <div className="bg-slate-900 rounded-2xl border border-slate-700 p-4 sm:p-6 mb-6">
-        <h2 className="text-white font-bold text-lg sm:text-xl mb-1">Guild War Attendance</h2>
-        <p className="text-slate-400 text-sm mb-6">Will you participate in this week's guild war?</p>
+      <div className="attendance-response workspace-panel p-4 sm:p-6">
+        <h2 className="text-white font-bold text-xl sm:text-2xl mb-1">Guild War Attendance</h2>
+        <p className="text-slate-400 text-sm mb-5">Will you participate in this week's guild war?</p>
 
         {isDisabledMember && (
           <div className="bg-amber-900/30 border border-amber-700 rounded-lg p-3 mb-4 text-amber-200 text-sm">
@@ -110,13 +120,15 @@ export function AttendancePage({ profile, onUpdateProfile }: AttendancePageProps
                 <button
                   key={status}
                   onClick={() => handleStatusSelect(status)}
+                  aria-pressed={selected}
                   disabled={submitting || isDisabledMember}
-                  className={`flex flex-col items-center gap-1.5 sm:gap-2 p-3 sm:p-4 rounded-xl border-2 transition-all min-h-[80px] sm:min-h-[96px] touch-manipulation
-                    ${selected ? `${cfg.bg} ${cfg.border}` : 'bg-slate-800 border-slate-600 hover:border-slate-500'}
-                    disabled:opacity-50 disabled:cursor-not-allowed`}
+                  data-status={status}
+                  className="attendance-choice flex min-h-20 flex-col items-center justify-center gap-2 rounded-xl px-1.5 py-3 touch-manipulation disabled:opacity-50 disabled:cursor-not-allowed sm:min-h-24"
                 >
-                  <span className="text-xl sm:text-2xl">{cfg.emoji}</span>
-                  <span className={`font-semibold text-xs sm:text-sm leading-tight text-center ${selected ? cfg.text : 'text-slate-300'}`}>
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d={STATUS_PATHS[status]} />
+                  </svg>
+                  <span className="font-semibold text-xs sm:text-sm leading-tight text-center">
                     {cfg.label}
                   </span>
                 </button>
@@ -138,7 +150,7 @@ export function AttendancePage({ profile, onUpdateProfile }: AttendancePageProps
       </div>
 
       {/* Profile card */}
-      <div className="bg-slate-900 rounded-2xl border border-slate-700 p-4 sm:p-6">
+      <div className="attendance-character workspace-panel p-4 sm:p-6">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-white font-bold text-lg">Character Info</h2>
           {!editingProfile && (
@@ -301,12 +313,15 @@ export function AttendancePage({ profile, onUpdateProfile }: AttendancePageProps
       </div>
 
       {/* On-behalf section — visible to all, DB enforces manager-only writes */}
+      <div className="attendance-on-behalf">
       <OnBehalfSection
+        loadOnDemand
         currentUserId={profile.id}
         attendanceByUserId={useMemo(() => new Map(weekAttendances.map((a) => [a.user_id, a])), [weekAttendances])}
         setStatus={setStatus}
         promptSuffix={`for week of ${format(new Date(weekStartStr + 'T00:00:00'), 'MMM dd')}.`}
       />
+      </div>
     </div>
   );
 }

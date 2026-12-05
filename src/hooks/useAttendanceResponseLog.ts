@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { formatISO, subDays } from 'date-fns';
 import { supabase } from '../lib/supabase';
 import { withDbTiming } from '../lib/dbTiming';
+import { shareRead } from '../lib/shareRead';
 import { getUpcomingSaturday } from '../lib/week';
 import type { AttendanceStatus, Profile } from '../types';
 
@@ -17,6 +18,7 @@ interface ResponseLogCache {
   truncated: boolean;
 }
 const memCache = new Map<number, ResponseLogCache>();
+const pendingReads = new Map<number, Promise<ResponseLogCache>>();
 
 /** ISO date of the oldest week included for the selected window. */
 export function responseLogCutoff(weeksBack: number): string {
@@ -36,13 +38,13 @@ export interface AttendanceLogEntry {
   updated_at: string; // when the status was LAST changed
   set_by: string | null;
   profile: Profile | null;
-  set_by_profile: Profile | null; // manager who set it on the player's behalf
+  set_by_profile: Pick<Profile, 'id' | 'username'> | null;
 }
 
 const PROFILE_COLUMNS =
   'id,username,avatar_url,character_name,character_class,is_management,is_admin';
 
-async function fetchEntries(weeksBack: number): Promise<ResponseLogCache> {
+async function readEntries(weeksBack: number): Promise<ResponseLogCache> {
   const cutoff = responseLogCutoff(weeksBack);
   const { data, error } = await withDbTiming(
     'GET',
@@ -53,7 +55,7 @@ async function fetchEntries(weeksBack: number): Promise<ResponseLogCache> {
         .select(
           `id,user_id,week_start,status,created_at,updated_at,set_by,
            profile:user_id(${PROFILE_COLUMNS}),
-           set_by_profile:set_by(${PROFILE_COLUMNS})`
+           set_by_profile:set_by(id,username)`
         )
         .gte('week_start', cutoff)
         .order('week_start', { ascending: false })
@@ -82,6 +84,16 @@ async function fetchEntries(weeksBack: number): Promise<ResponseLogCache> {
     if (oldest) memCache.delete(oldest[0]);
   }
   return result;
+}
+
+function fetchEntries(weeksBack: number): Promise<ResponseLogCache> {
+  return shareRead(pendingReads, weeksBack, () => readEntries(weeksBack));
+}
+
+export async function preloadResponseLog(): Promise<void> {
+  const cached = memCache.get(RESPONSE_LOG_DEFAULT_WEEKS);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return;
+  await fetchEntries(RESPONSE_LOG_DEFAULT_WEEKS).catch(() => {});
 }
 
 /**

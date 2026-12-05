@@ -19,7 +19,7 @@ interface UseLeaderboardResult {
   refresh: () => void;
 }
 
-export function useLeaderboard(gameType: GameType, currentUserId?: string, isDisabled = false): UseLeaderboardResult {
+export function useLeaderboard(gameType: GameType, currentUserId?: string, isDisabled = false, enabled = true): UseLeaderboardResult {
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [myBest, setMyBest] = useState(0);
@@ -91,8 +91,8 @@ export function useLeaderboard(gameType: GameType, currentUserId?: string, isDis
   }, [gameType, currentUserId]);
 
   useEffect(() => {
-    fetchLeaderboard();
-  }, [fetchLeaderboard]);
+    if (enabled) void fetchLeaderboard();
+  }, [enabled, fetchLeaderboard]);
 
   const saveScore = useCallback(async (
     userId: string,

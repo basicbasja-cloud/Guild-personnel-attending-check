@@ -154,6 +154,7 @@ function placeUserInData(
 
 const WAR_READ_TIMEOUT_MS = 25_000;
 const READ_RETRY_DELAY_MS = 500;
+const REALTIME_BATCH_MS = 120;
 
 /** Retry idempotent reads once so a transient network blip is not fatal. */
 async function withReadRetry<T>(run: () => Promise<T>, attempts = 2): Promise<T> {
@@ -198,9 +199,7 @@ async function loadSetupData(
   if (!setupData) return null;
   const setup = setupData as WarSetup;
 
-  // Fetch war_groups and war_party_members in parallel — both only need
-  // setup.id which is now available. war_parties must wait for group IDs,
-  // so it runs in a third round-trip after war_groups resolves.
+  // Load slot definitions with their groups while member assignments load separately.
   const [groupsResult, membersResult] = await Promise.all([
     withReadRetry(async () => {
       const result = await withDbTiming(
@@ -209,9 +208,10 @@ async function loadSetupData(
         (signal) =>
           supabase
             .from('war_groups')
-            .select('*')
+            .select('*, war_parties(*)')
             .eq('war_setup_id', setup.id)
             .order('group_number')
+            .order('party_number', { referencedTable: 'war_parties' })
             .abortSignal(signal),
         WAR_READ_TIMEOUT_MS
       );
@@ -236,32 +236,14 @@ async function loadSetupData(
     }),
   ]);
 
-  const groups = (groupsResult.data ?? []) as WarGroup[];
+  const groupRows = (groupsResult.data ?? []) as (WarGroup & { war_parties: WarParty[] })[];
+  const groups = groupRows.map(({ id, war_setup_id, group_number, name, created_at }) => ({
+    id, war_setup_id, group_number, name, created_at,
+  }));
   const members = ((membersResult.data ?? []) as WarPartyMember[]).filter((m) => !!m.profile);
 
-  const fetchPartiesWithRetry = () =>
-    withReadRetry(async () => {
-      const result = await withDbTiming(
-        'GET',
-        `war_parties.byGroups groups=${groups.length}`,
-        (signal) =>
-          supabase
-            .from('war_parties')
-            .select('*')
-            .in('group_id', groups.map((g) => g.id))
-            .order('party_number')
-            .abortSignal(signal),
-        WAR_READ_TIMEOUT_MS
-      );
-      if (result.error) throw new Error(`Failed to load party slots: ${result.error.message}`);
-      return result;
-    });
-
-  let parties: WarParty[] = [];
+  let parties = groupRows.flatMap((group) => group.war_parties);
   if (groups.length > 0) {
-    const { data: partiesData } = await fetchPartiesWithRetry();
-    parties = (partiesData ?? []) as WarParty[];
-
     // Repair missing default slots. Management passes the RLS insert check, so
     // any manager opening this page fixes the setup for everyone; viewers get a
     // permission error and keep seeing the partial board.
@@ -289,8 +271,22 @@ async function loadSetupData(
       );
       if (!repairErr) {
         try {
-          const { data: repairedParties } = await fetchPartiesWithRetry();
-          parties = (repairedParties ?? []) as WarParty[];
+          parties = await withReadRetry(async () => {
+            const result = await withDbTiming(
+              'GET',
+              `war_parties.repaired groups=${groups.length}`,
+              (signal) =>
+                supabase
+                  .from('war_parties')
+                  .select('*')
+                  .in('group_id', groups.map((group) => group.id))
+                  .order('party_number')
+                  .abortSignal(signal),
+              WAR_READ_TIMEOUT_MS
+            );
+            if (result.error) throw new Error(`Failed to load repaired party slots: ${result.error.message}`);
+            return (result.data ?? []) as WarParty[];
+          });
         } catch {
           // Keep the pre-repair list; the next load retries the refetch.
         }
@@ -344,7 +340,7 @@ async function loadSetupDataShared(
 
 /**
  * Eagerly warm the war setup cache for the current week.
- * Call this right after login so the War Setup tab opens instantly.
+ * Start the request in parallel with loading the War Setup tab.
  */
 export async function preloadWarSetup(weekStart?: Date): Promise<void> {
   const weekStartStr = formatISO(getUpcomingSaturday(weekStart ?? new Date()), { representation: 'date' });
@@ -365,11 +361,15 @@ export function useWarSetup(
   const isTraining = setupType === 'training';
 
   // Seed state from localStorage cache so UI is instantly populated
-  const [data, setData] = useState<WarSetupData | null>(() => {
+  const [storedData, setData] = useState<WarSetupData | null>(() => {
     const cached = readCache(weekStartStr, setupType, eventId);
     return cached?.data ?? null;
   });
-  const [loading, setLoading] = useState(false);
+  const matchesSelection = isTraining && eventId
+    ? storedData?.setup.event_id === eventId
+    : storedData?.setup.week_start === weekStartStr;
+  const data = matchesSelection ? storedData : null;
+  const [loading, setLoading] = useState(() => enabled && !data);
   const [error, setError] = useState<string | null>(null);
 
   const fetchSetup = useCallback(async () => {
@@ -395,8 +395,12 @@ export function useWarSetup(
     const cached = readCache(weekStartStr, setupType, eventId);
     if (cached?.data) {
       setData(cached.data);
-      if (Date.now() - cached.at < CACHE_TTL_MS) return; // Cache is fresh
+      if (Date.now() - cached.at < CACHE_TTL_MS) {
+        setLoading(false);
+        return;
+      }
     } else {
+      setData(null);
       setLoading(true);
     }
     loadSetupDataShared(weekStartStr, setupType, eventId)
@@ -419,39 +423,53 @@ export function useWarSetup(
   useEffect(() => {
     if (!enabled || !data?.setup.id) return;
     const setupId = data.setup.id;
+    let disposed = false;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let refreshInFlight = false;
     let pendingRefresh = false;
 
+    function scheduleRefresh() {
+      if (disposed || !pendingRefresh || refreshInFlight || syncEngine.hasPendingWrites()) return;
+      if (refreshTimer === undefined) {
+        refreshTimer = setTimeout(() => {
+          refreshTimer = undefined;
+          if (!disposed && !syncEngine.hasPendingWrites()) void handleChange();
+        }, REALTIME_BATCH_MS);
+      }
+    }
+
     async function handleChange() {
-      if (syncEngine.getPendingCount() > 0) { pendingRefresh = true; return; }
-      if (refreshInFlight) { pendingRefresh = true; return; }
       refreshInFlight = true;
       pendingRefresh = false;
       try {
         const result = await loadSetupDataShared(weekStartStr, setupType, eventId);
-        setData(result);
+        if (syncEngine.hasPendingWrites()) pendingRefresh = true;
+        else if (!disposed) setData(result);
       } catch (e) {
         // Keep the current board; a later event or manual refresh retries.
         console.error('[useWarSetup] realtime refresh failed:', e);
       } finally {
         refreshInFlight = false;
-        if (pendingRefresh && syncEngine.getPendingCount() === 0) {
-          pendingRefresh = false;
-          void handleChange();
-        }
+        scheduleRefresh();
       }
     }
 
+    const unsubscribePending = syncEngine.onPending(scheduleRefresh);
     const channel = supabase
       .channel(`war-${setupId}-${Date.now()}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'war_party_members', filter: `war_setup_id=eq.${setupId}` }, () => void handleChange())
-      .subscribe((status) => syncEngine.setLive(status === 'SUBSCRIBED'));
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'war_party_members', filter: `war_setup_id=eq.${setupId}` }, () => {
+        pendingRefresh = true;
+        scheduleRefresh();
+      })
+      .subscribe((status) => { if (!disposed) syncEngine.setLive(status === 'SUBSCRIBED'); });
 
     return () => {
+      disposed = true;
+      clearTimeout(refreshTimer);
+      unsubscribePending();
       syncEngine.setLive(false);
       channel.unsubscribe().finally(() => supabase.removeChannel(channel));
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, data?.setup.id, weekStartStr, setupType, eventId]);
 
   const createDefaultGroups = async (setupId: string) => {

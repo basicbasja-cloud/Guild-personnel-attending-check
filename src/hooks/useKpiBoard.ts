@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
+import { withDbTiming } from '../lib/dbTiming';
+import { shareRead } from '../lib/shareRead';
 import { getUpcomingSaturday } from '../lib/week';
 import { formatISO } from 'date-fns';
 import { useDisabledUserIds } from './useAllProfiles';
@@ -11,6 +13,7 @@ const CACHE_TTL_MS = 5 * 60 * 1000; // 5 min — board refreshes after stats ent
 const CACHE_PREFIX = 'gwm_kpi_board_v1_';
 
 const memCache = new Map<string, { at: number; rows: KpiBoardRow[] }>();
+const pendingReads = new Map<string, Promise<KpiBoardRow[]>>();
 
 function readLocalCache(key: string): { at: number; rows: KpiBoardRow[] } | null {
   try {
@@ -36,21 +39,26 @@ function cacheKey(weekStart: string) {
   return `${CACHE_PREFIX}${weekStart}`;
 }
 
-async function fetchBoard(weekStart: string): Promise<KpiBoardRow[]> {
-  const { data, error } = await supabase.rpc('get_kpi_public_board', {
-    target_week_start: weekStart,
-  });
-  if (error) throw error;
-  const rows = (data as KpiBoardRow[]) ?? [];
+function fetchBoard(weekStart: string): Promise<KpiBoardRow[]> {
   const key = cacheKey(weekStart);
-  memCache.set(key, { at: Date.now(), rows });
-  writeLocalCache(key, rows);
-  return rows;
+  const request: Promise<KpiBoardRow[]> = shareRead(pendingReads, key, async () => {
+    const { data, error } = await withDbTiming('POST', 'kpi.public_board', (signal) =>
+      supabase.rpc('get_kpi_public_board', { target_week_start: weekStart }).abortSignal(signal)
+    );
+    if (error) throw error;
+    const rows = (data as KpiBoardRow[]) ?? [];
+    if (pendingReads.get(key) === request) {
+      memCache.set(key, { at: Date.now(), rows });
+      writeLocalCache(key, rows);
+    }
+    return rows;
+  });
+  return request;
 }
 
 /**
  * Preload the current week's KPI board into cache.
- * Call after login so the tab opens instantly.
+ * Start the request when opening the KPI tab.
  */
 export async function preloadKpiBoard(): Promise<void> {
   const weekStart = formatISO(getUpcomingSaturday(new Date()), { representation: 'date' });
@@ -69,6 +77,7 @@ export async function preloadKpiBoard(): Promise<void> {
 export function invalidateKpiBoardCache(weekStart: string) {
   const key = cacheKey(weekStart);
   memCache.delete(key);
+  pendingReads.delete(key);
   try { localStorage.removeItem(key); } catch { /* noop */ }
 }
 

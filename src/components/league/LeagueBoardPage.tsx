@@ -3,6 +3,7 @@ import { useLeagueBoard } from '../../hooks/useLeagueBoard';
 import type { LeagueZoneAssignment, LeagueDrawing, HistoricParty } from '../../hooks/useLeagueBoard';
 import { PARTY_ICONS, ICON_GLYPHS, PHASE_COLORS } from '../../lib/leagueMapLayout';
 import type { PartyIcon } from '../../lib/leagueMapLayout';
+import { LeagueStructureControls } from './LeagueStructureControls';
 
 const MAP_W = 1209;
 const MAP_H = 634;
@@ -232,7 +233,6 @@ function ArrowLayer({ arrows, assignmentByPartyId }: {
 // ── Main page ────────────────────────────────────────────────────────────────
 
 interface LeagueBoardPageProps {
-  userId: string;
   isManagement: boolean;
   parties: PartySummaryWithMembers[];
   onUpdatePartyIcon: (partyId: string, icon: PartyIcon | null) => Promise<void>;
@@ -240,8 +240,9 @@ interface LeagueBoardPageProps {
   active?: boolean;
 }
 
-export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpdatePartyIcon, active = true }: LeagueBoardPageProps) {
+export function LeagueBoardPage({ isManagement, parties, onUpdatePartyIcon, active = true }: LeagueBoardPageProps) {
   const board = useLeagueBoard(active);
+  const { activePlanId, addDrawing, upsertAssignment, moveAssignment } = board;
 
   // UI state
   const [popoverPartyId, setPopoverPartyId]       = useState<string | null>(null);
@@ -249,18 +250,18 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
   const [iconPickerPartyId, setIconPickerPartyId] = useState<string | null>(null);
   const [drawMode, setDrawMode]                   = useState(false);
   const [drawPhase, setDrawPhase]                 = useState<1 | 2 | 3>(1);
-  const [showNewSeason, setShowNewSeason]         = useState(false);
-  const [showNewPlan, setShowNewPlan]             = useState(false);
-  const [newSeasonName, setNewSeasonName]         = useState('');
-  const [newPlanName, setNewPlanName]             = useState('');
+  const [selectedSeasonId, setSelectedSeasonId]   = useState<string | null>(null);
+  const [placement, setPlacement]                 = useState<{ partyId: string; planId: string } | null>(null);
 
   // Refs
   const mapRef          = useRef<HTMLDivElement>(null);
   const livePathRef     = useRef<SVGPathElement | null>(null);
   const liveHeadRef     = useRef<SVGPathElement | null>(null);
   const isDrawingRef    = useRef(false);
+  const drawingPlanRef  = useRef<string | null>(null);
   const currentPtsRef   = useRef<{ x: number; y: number }[]>([]);
   const dragRef = useRef<{
+    planId: string;
     assignmentId: string | null;
     partyId: string | null;
     isNew: boolean;
@@ -268,11 +269,19 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
     startClientY: number;
     moved: boolean;
   } | null>(null);
-  const [ghostPos, setGhostPos] = useState<{ x: number; y: number } | null>(null);
+  const [dragPreview, setDragPreview] = useState<{
+    x: number; y: number; planId: string; partyId: string | null; assignmentId: string | null; isNew: boolean;
+  } | null>(null);
 
   // Derived data
-  const activeSeason = board.seasons[0] ?? null;
-  const seasonPlans  = useMemo(() => board.plans.filter((p) => p.season_id === activeSeason?.id), [board.plans, activeSeason]);
+  const selectedPlan = board.plans.find((plan) => plan.id === board.activePlanId);
+  const activeSeason = board.seasons.find((season) => season.id === selectedSeasonId)
+    ?? board.seasons.find((season) => season.id === selectedPlan?.season_id)
+    ?? board.seasons[0] ?? null;
+  const seasonPlans = useMemo(() => board.plans.filter((p) => p.season_id === activeSeason?.id), [board.plans, activeSeason]);
+  const activePlan = seasonPlans.find((plan) => plan.id === board.activePlanId) ?? null;
+  const placementPartyId = placement?.planId === activePlan?.id ? placement?.partyId : null;
+  const ghostPos = dragPreview?.planId === activePlan?.id ? dragPreview : null;
   const planAssignments   = useMemo(() => board.assignments.filter((a) => a.plan_id === board.activePlanId), [board.assignments, board.activePlanId]);
   const planArrows        = useMemo(() => board.arrows.filter((a) => a.plan_id === board.activePlanId),  [board.arrows, board.activePlanId]);
   const planDrawings      = useMemo(() => board.drawings.filter((d) => d.plan_id === board.activePlanId), [board.drawings, board.activePlanId]);
@@ -316,6 +325,26 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
 
   // Document-level pointer events (drag markers + freehand drawing)
   useEffect(() => {
+    if (!active) return;
+    let frame: number | null = null;
+    let clientX = 0;
+    let clientY = 0;
+
+    function cancelFrame() {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+    }
+
+    const onCancel = () => {
+      cancelFrame();
+      dragRef.current = null;
+      isDrawingRef.current = false;
+      currentPtsRef.current = [];
+      livePathRef.current?.setAttribute('d', '');
+      liveHeadRef.current?.setAttribute('d', '');
+      setDragPreview(null);
+    };
+
     const onMove = (e: PointerEvent) => {
       // ── Freehand drawing ──
       if (isDrawingRef.current) {
@@ -346,7 +375,15 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
         setSelectedEnemyId(null);
       }
       if (drag.moved) {
-        setGhostPos(getMapPercent(e.clientX, e.clientY));
+        clientX = e.clientX;
+        clientY = e.clientY;
+        if (frame === null) {
+          frame = requestAnimationFrame(() => {
+            frame = null;
+            setDragPreview({ ...getMapPercent(clientX, clientY), planId: drag.planId, partyId: drag.partyId,
+              assignmentId: drag.assignmentId, isNew: drag.isNew });
+          });
+        }
       }
     };
 
@@ -358,8 +395,8 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
         currentPtsRef.current = [];
         livePathRef.current?.setAttribute('d', '');
         liveHeadRef.current?.setAttribute('d', '');
-        if (pts.length >= 5 && board.activePlanId) {
-          board.addDrawing(board.activePlanId, drawPhase, pts);
+        if (pts.length >= 5 && activePlanId && drawingPlanRef.current === activePlanId) {
+          void addDrawing(activePlanId, drawPhase, pts);
         }
         return;
       }
@@ -368,10 +405,11 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
       const drag = dragRef.current;
       if (!drag) return;
       dragRef.current = null;
-      setGhostPos(null);
+      cancelFrame();
+      setDragPreview(null);
 
       if (drag.moved) {
-        if (!board.activePlanId) return;
+        if (!activePlanId || drag.planId !== activePlanId) return;
         const { x, y } = getMapPercent(e.clientX, e.clientY);
         const el = mapRef.current;
         if (el) {
@@ -379,12 +417,12 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
           const inBounds = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
           if (inBounds) {
             if (drag.isNew && drag.partyId) {
-              board.upsertAssignment(board.activePlanId, drag.partyId, x, y, 'neutral');
+              void upsertAssignment(activePlanId, drag.partyId, x, y, 'neutral');
             } else if (!drag.isNew && drag.partyId) {
               const existing = assignmentByPartyId.get(drag.partyId);
-              board.upsertAssignment(board.activePlanId, drag.partyId, x, y, existing?.status ?? 'neutral');
+              void upsertAssignment(activePlanId, drag.partyId, x, y, existing?.status ?? 'neutral', existing?.note);
             } else if (!drag.isNew && drag.assignmentId && !drag.partyId) {
-              board.moveAssignment(drag.assignmentId, x, y);
+              void moveAssignment(drag.assignmentId, x, y);
             }
           }
         }
@@ -403,11 +441,14 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
 
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
+    document.addEventListener('pointercancel', onCancel);
     return () => {
+      cancelFrame();
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointercancel', onCancel);
     };
-  }, [board, getMapPercent, drawPhase, assignmentByPartyId]);
+  }, [active, activePlanId, getMapPercent, drawPhase, assignmentByPartyId, addDrawing, upsertAssignment, moveAssignment]);
 
   // ── Pointer handlers ─────────────────────────────────────────────────────
 
@@ -418,28 +459,31 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
     e.preventDefault();
     const { x, y } = getMapPercent(e.clientX, e.clientY);
     isDrawingRef.current = true;
+    drawingPlanRef.current = board.activePlanId;
     currentPtsRef.current = [{ x, y }];
   }, [drawMode, isManagement, board.activePlanId, getMapPercent]);
 
   /** Pointer down on a placed marker — drag it (only when NOT in draw mode) */
   const handleMarkerPointerDown = useCallback((e: React.PointerEvent, assignment: LeagueZoneAssignment) => {
     if (drawMode) return; // in draw mode, let map handle it for drawing
-    if (!isManagement) return;
+    if (!isManagement || !activePlanId) return;
     e.preventDefault();
     e.stopPropagation();
     dragRef.current = {
+      planId: activePlanId,
       partyId: assignment.party_id,
       assignmentId: assignment.id,
       isNew: false,
       startClientX: e.clientX, startClientY: e.clientY, moved: false,
     };
-  }, [drawMode, isManagement]);
+  }, [drawMode, isManagement, activePlanId]);
 
   /** Pointer down on sidebar party — drag to place */
   const handleSidebarPointerDown = useCallback((e: React.PointerEvent, partyId: string) => {
-    if (!board.activePlanId || !isManagement) return;
+    if (!board.activePlanId || !isManagement || e.pointerType !== 'mouse') return;
     e.preventDefault();
     dragRef.current = {
+      planId: board.activePlanId,
       partyId, assignmentId: null, isNew: true,
       startClientX: e.clientX, startClientY: e.clientY, moved: false,
     };
@@ -456,12 +500,18 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
     }
   }, [isManagement]);
 
-  const handleMapClick = useCallback(() => {
+  const handleMapClick = useCallback((event: React.MouseEvent) => {
+    if (placementPartyId && activePlan && isManagement && !drawMode) {
+      const { x, y } = getMapPercent(event.clientX, event.clientY);
+      void board.upsertAssignment(activePlan.id, placementPartyId, x, y, 'neutral');
+      setPlacement(null);
+      return;
+    }
     if (!isDrawingRef.current) {
       setPopoverPartyId(null);
       setSelectedEnemyId(null);
     }
-  }, []);
+  }, [placementPartyId, activePlan, isManagement, drawMode, getMapPercent, board]);
 
   // ── Actions ──────────────────────────────────────────────────────────────
 
@@ -486,19 +536,12 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
     setSelectedEnemyId(null);
   }, [board, isManagement]);
 
-  const handleCreateSeason = useCallback(async () => {
-    const name = newSeasonName.trim();
-    if (!name) return;
-    await board.createSeason(name);
-    setNewSeasonName(''); setShowNewSeason(false);
-  }, [board, newSeasonName]);
-
-  const handleCreatePlan = useCallback(async () => {
-    const name = newPlanName.trim();
-    if (!name || !activeSeason) return;
-    await board.createPlan(activeSeason.id, name);
-    setNewPlanName(''); setShowNewPlan(false);
-  }, [board, newPlanName, activeSeason]);
+  const selectSeason = (id: string) => {
+    setSelectedSeasonId(id);
+    setPopoverPartyId(null);
+    setSelectedEnemyId(null);
+    board.setActivePlanId(board.plans.find((plan) => plan.season_id === id)?.id ?? null);
+  };
 
   // ── Render ───────────────────────────────────────────────────────────────
 
@@ -515,83 +558,29 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
   const liveColor     = PHASE_COLORS[drawPhase];
 
   return (
-    <div className="flex flex-col gap-3 px-4 py-4 max-w-screen-2xl mx-auto">
-      {/* ── Header ── */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-white font-bold text-xl">League Strategic Board</h2>
-          {activeSeason && <p className="text-slate-400 text-xs mt-0.5">Season: {activeSeason.name}</p>}
-          {!isManagement && <p className="text-slate-500 text-xs mt-0.5">View-only mode</p>}
-        </div>
-        {isManagement && (
-          <button
-            onClick={() => setShowNewSeason(true)}
-            className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-300 text-xs transition-colors"
-          >
-            + Season
-          </button>
-        )}
-      </div>
-
-      {isManagement && showNewSeason && (
-        <div className="flex gap-2">
-          <input
-            className="flex-1 rounded-lg bg-slate-800 border border-slate-700 text-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            placeholder="Season name (e.g. Season 12)"
-            value={newSeasonName}
-            onChange={(e) => setNewSeasonName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') handleCreateSeason(); if (e.key === 'Escape') setShowNewSeason(false); }}
-            autoFocus
-          />
-          <button onClick={handleCreateSeason} className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm">Create</button>
-          <button onClick={() => setShowNewSeason(false)} className="px-4 py-2 rounded-lg bg-slate-700 text-slate-300 text-sm">Cancel</button>
+    <div className="flex min-w-0 flex-col gap-4 px-3 py-4 sm:px-5 max-w-screen-2xl mx-auto">
+      {board.error && (
+        <div className="workspace-panel flex flex-wrap items-center justify-between gap-2 p-3" role="alert">
+          <span className="text-sm text-red-300">{board.error}</span>
+          <button type="button" className="workspace-button" onClick={board.reload}>Retry</button>
         </div>
       )}
-
-      {activeSeason ? (
+      <LeagueStructureControls
+        board={board}
+        season={activeSeason}
+        plans={seasonPlans}
+        activePlan={activePlan}
+        canEdit={isManagement}
+        onSeasonChange={selectSeason}
+        onSeasonCreated={setSelectedSeasonId}
+      />
+      {activePlan ? (
         <>
-          {/* ── Plan tabs ── */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            {seasonPlans.map((plan) => (
-              <button
-                key={plan.id}
-                onClick={() => board.setActivePlanId(plan.id)}
-                className={`shrink-0 px-4 py-1.5 rounded-lg text-sm font-medium transition-colors
-                  ${board.activePlanId === plan.id ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
-              >
-                {plan.name}
-              </button>
-            ))}
-            {isManagement && (
-              showNewPlan ? (
-                <div className="flex gap-2 shrink-0">
-                  <input
-                    className="rounded-lg bg-slate-800 border border-slate-700 text-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 w-36"
-                    placeholder="Plan name"
-                    value={newPlanName}
-                    onChange={(e) => setNewPlanName(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') handleCreatePlan(); if (e.key === 'Escape') setShowNewPlan(false); }}
-                    autoFocus
-                  />
-                  <button onClick={handleCreatePlan} className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs">Add</button>
-                  <button onClick={() => setShowNewPlan(false)} className="px-3 py-1.5 rounded-lg bg-slate-700 text-slate-300 text-xs">x</button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => setShowNewPlan(true)}
-                  className="shrink-0 px-3 py-1.5 rounded-lg border border-dashed border-slate-600 text-slate-400 hover:text-slate-200 text-sm transition-colors"
-                >
-                  + Plan
-                </button>
-              )
-            )}
-          </div>
-
-          <div className="flex gap-3" style={{ minHeight: '520px' }}>
-            {/* ── Left sidebar ── */}
-            <aside className="w-44 shrink-0 flex flex-col gap-2 bg-slate-900 rounded-xl border border-slate-700 p-3 overflow-y-auto">
-              <p className="text-slate-400 text-xs font-semibold uppercase tracking-wide shrink-0">Parties</p>
-              {isManagement && <p className="text-slate-600 text-[10px] shrink-0">Drag onto map to place</p>}
+          <div className="league-workspace">
+            {/* Party controls */}
+            <aside className="league-parties workspace-panel flex min-w-0 flex-col gap-2 overflow-y-auto p-3">
+              <h2 className="text-sm font-semibold text-white">Parties</h2>
+              {isManagement && <p className="text-slate-400 text-xs">Drag a party or choose Place.</p>}
 
               {unplacedParties.length === 0 && placedParties.length === 0 && (
                 <p className="text-slate-600 text-xs">No parties in war setup</p>
@@ -617,10 +606,26 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
                       </div>
                       {isManagement && (
                         <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={() => {
+                            setDrawMode(false);
+                            setPlacement({ partyId: p.id, planId: activePlan.id });
+                            mapRef.current?.scrollIntoView({ block: 'center' });
+                          }}
+                          aria-label={`Place ${p.groupName} party ${p.partyNumber}`}
+                          aria-pressed={placementPartyId === p.id}
+                          className="rounded px-2 min-h-9 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                        >Place</button>
+                      )}
+                      {isManagement && (
+                        <button
+                          type="button"
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={() => setIconPickerPartyId(p.id)}
-                          className="text-slate-600 hover:text-slate-300 text-xs shrink-0 transition-colors"
-                        >ico</button>
+                          aria-label={`Change icon for ${p.groupName} party ${p.partyNumber}`}
+                          className="rounded px-2 min-h-9 text-xs text-slate-400 hover:bg-slate-700 hover:text-white"
+                        >Icon</button>
                       )}
                     </div>
                   ))}
@@ -690,13 +695,14 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
             </aside>
 
             {/* ── Map area ── */}
-            <div className="flex-1 flex flex-col gap-2 min-w-0">
+            <div className="league-map-area flex min-w-0 flex-col gap-2">
               {/* Draw toolbar */}
               {isManagement && (
                 <div className="flex items-center gap-3 flex-wrap">
                   {/* Draw mode toggle */}
                   <button
-                    onClick={() => { setDrawMode((d) => !d); }}
+                    onClick={() => { setPlacement(null); setDrawMode((d) => !d); }}
+                    aria-pressed={drawMode}
                     className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-all
                       ${drawMode
                         ? 'bg-amber-600 text-white ring-2 ring-amber-400 shadow-lg shadow-amber-500/30'
@@ -732,22 +738,28 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
                   )}
                 </div>
               )}
+              {placementPartyId && (
+                <div className="workspace-panel flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm" role="status">
+                  Select a spot on the map.
+                  <button type="button" className="workspace-button" onClick={() => setPlacement(null)}>Cancel placement</button>
+                </div>
+              )}
 
               {/* Map canvas */}
               <div
                 ref={mapRef}
                 onClick={handleMapClick}
                 onPointerDown={handleMapPointerDown}
-                className="relative rounded-xl border border-slate-700 overflow-hidden bg-slate-950 flex-1"
+                className="league-map relative rounded-xl border border-slate-700 overflow-hidden bg-slate-950"
                 style={{
                   aspectRatio: `${MAP_W} / ${MAP_H}`,
-                  cursor: drawMode ? 'crosshair' : 'default',
+                  cursor: drawMode || placementPartyId ? 'crosshair' : 'default',
                   userSelect: 'none',
-                  touchAction: 'none',
+                  touchAction: drawMode ? 'none' : 'pan-y',
                 }}
               >
                 {/* Map background */}
-                <img loading="lazy" decoding="async"
+                <img decoding="async"
                   src={`${import.meta.env.BASE_URL}league-map.jpg`}
                   alt="League Map"
                   className="absolute inset-0 w-full h-full object-cover select-none pointer-events-none"
@@ -773,7 +785,7 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
                   if (!party) return null;
                   const glyph     = party.icon ? (ICON_GLYPHS[party.icon as PartyIcon] ?? '?') : '?';
                   const isSelected = popoverPartyId === a.party_id;
-                  const isDragging = dragRef.current?.partyId === a.party_id && dragRef.current?.moved;
+                  const isDragging = ghostPos?.assignmentId === a.id;
                   const posX = isDragging && ghostPos ? ghostPos.x : a.pos_x;
                   const posY = isDragging && ghostPos ? ghostPos.y : a.pos_y;
 
@@ -805,7 +817,7 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
                 {/* Enemy markers */}
                 {enemyAssignments.map((a, i) => {
                   const isSelected = selectedEnemyId === a.id;
-                  const isDragging = dragRef.current?.assignmentId === a.id && dragRef.current?.moved;
+                  const isDragging = ghostPos?.assignmentId === a.id;
                   const posX = isDragging && ghostPos ? ghostPos.x : a.pos_x;
                   const posY = isDragging && ghostPos ? ghostPos.y : a.pos_y;
                   return (
@@ -834,14 +846,14 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
                 })}
 
                 {/* Sidebar drag ghost */}
-                {ghostPos && dragRef.current?.isNew && (
+                {ghostPos?.isNew && (
                   <div
                     className="absolute transform -translate-x-1/2 -translate-y-1/2 pointer-events-none"
                     style={{ left: `${ghostPos.x}%`, top: `${ghostPos.y}%`, zIndex: 50 }}
                   >
                     <div className="w-12 h-12 rounded-full border-2 border-indigo-400 bg-indigo-600/70 flex items-center justify-center text-2xl shadow-xl opacity-80">
                       {(() => {
-                        const p = dragRef.current ? partyById.get(dragRef.current.partyId ?? '') : null;
+                        const p = partyById.get(ghostPos.partyId ?? '');
                         return p?.icon ? (ICON_GLYPHS[p.icon as PartyIcon] ?? '?') : '?';
                       })()}
                     </div>
@@ -861,7 +873,7 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
             </div>
 
             {/* ── Right info panel ── */}
-            <aside className="w-56 shrink-0 flex flex-col bg-slate-900 rounded-xl border border-slate-700 overflow-hidden">
+            <aside className="league-details workspace-panel flex min-w-0 flex-col overflow-hidden">
               {(() => {
                 if (selectedEnemy) {
                   const idx = enemyAssignments.findIndex((a) => a.id === selectedEnemy.id);
@@ -1008,7 +1020,7 @@ export function LeagueBoardPage({ userId: _userId, isManagement, parties, onUpda
       ) : (
         <div className="flex flex-col items-center justify-center py-16 gap-3 text-center">
           {isManagement
-            ? <p className="text-slate-400 text-sm">No season yet. Create one to start planning.</p>
+            ? <p className="text-slate-400 text-sm">{activeSeason ? 'Add a plan to start mapping this season.' : 'Add a season to start planning.'}</p>
             : <p className="text-slate-500 text-sm">No league board data yet.</p>
           }
         </div>

@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import { formatISO, subWeeks, addWeeks } from 'date-fns';
 import { supabase } from '../../lib/supabase';
+import { shareRead } from '../../lib/shareRead';
+import { withDbTiming } from '../../lib/dbTiming';
 import { getUpcomingSaturday } from '../../lib/week';
 import { useAllProfiles } from '../../hooks/useAllProfiles';
 import { downloadCsv } from '../../lib/exportCsv';
@@ -11,6 +13,7 @@ import type { Profile } from '../../types';
 const HISTORY_WEEKS = 12; // how many weeks back to include
 const HIGH_JOIN_THRESHOLD = 60;
 const PROGRAM_START_DATE = '2026-04-18'; // first Saturday the program launched
+const ATTENDANCE_PAGE_SIZE = 500;
 
 type DashboardTab = 'war' | 'training' | 'summary';
 
@@ -46,33 +49,82 @@ function buildWeekStrs(count: number): string[] {
   });
 }
 
-function useAttendanceStats(): {
+const pendingAttendanceStats = new Map<string, Promise<WeekRow[]>>();
+
+async function readAttendanceStats(latestWeek: string, cutoff: string | null): Promise<WeekRow[]> {
+  const rows: WeekRow[] = [];
+  let cursor: WeekRow | undefined;
+  // (week_start, user_id) is unique. A cursor avoids shifting offsets when
+  // another member responds while the analytics page is loading.
+  for (;;) {
+    const { data, error } = await withDbTiming('GET', 'attendance.analytics', (signal) => {
+      let query = supabase.from('attendance')
+        .select('user_id,week_start,status')
+        .lte('week_start', latestWeek)
+        .order('week_start')
+        .order('user_id')
+        .limit(ATTENDANCE_PAGE_SIZE);
+      if (cutoff) query = query.gte('week_start', cutoff);
+      if (cursor) {
+        query = query.or(`week_start.gt.${cursor.week_start},and(week_start.eq.${cursor.week_start},user_id.gt.${cursor.user_id})`);
+      }
+      return query.abortSignal(signal);
+    });
+    if (error) throw error;
+    const page = (data ?? []) as WeekRow[];
+    if (page.length === 0) return rows;
+    const end = page[page.length - 1];
+    if (cursor && end.week_start === cursor.week_start && end.user_id === cursor.user_id) {
+      throw new Error('Attendance pagination did not advance.');
+    }
+    rows.push(...page);
+    cursor = end;
+  }
+}
+
+function useAttendanceStats(allTime: boolean): {
   rows: WeekRow[];
   weeks: string[];
   totalWeeks: number;
   allTimeRows: WeekRow[];
   loading: boolean;
+  error: string | null;
+  retry: () => void;
 } {
   const [rows, setRows] = useState<WeekRow[]>([]);
   const [allTimeRows, setAllTimeRows] = useState<WeekRow[]>([]);
   const [totalWeeks, setTotalWeeks] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
   const [weeks] = useState<string[]>(() => buildWeekStrs(HISTORY_WEEKS));
+  const [recentLoaded, setRecentLoaded] = useState(false);
+  const [allTimeLoaded, setAllTimeLoaded] = useState(false);
+  const rangeLoaded = allTime ? allTimeLoaded : recentLoaded;
 
   useEffect(() => {
+    if (rangeLoaded) return;
     let cancelled = false;
-    setLoading(true);
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setLoading(true);
+        setError(null);
+      }
+    });
 
-    // Single query — fetch attendance data up to current week (excludes future pre-filled records)
-    const todayStr = formatISO(getUpcomingSaturday(new Date()), { representation: 'date' });
-    supabase
-      .from('attendance')
-      .select('user_id,week_start,status')
-      .lte('week_start', todayStr)
-      .then(({ data }) => {
+    const todayStr = weeks[0];
+    const cutoff = allTime ? null : weeks[weeks.length - 1];
+    shareRead(pendingAttendanceStats, `${todayStr}:${cutoff ?? 'all'}`, () => readAttendanceStats(todayStr, cutoff))
+      .then((all) => {
         if (cancelled) return;
-        const all = (data as WeekRow[]) ?? [];
-        setAllTimeRows(all);
+        if (allTime) {
+          setAllTimeRows(all);
+          setAllTimeLoaded(true);
+        } else {
+          const weekSet = new Set(weeks);
+          setRows(all.filter((r) => weekSet.has(r.week_start)));
+          setRecentLoaded(true);
+        }
 
         // totalWeeks: number of weeks from program start (2026-04-18) to current week
         const first = new Date(PROGRAM_START_DATE + 'T00:00:00');
@@ -80,15 +132,21 @@ function useAttendanceStats(): {
         const span = Math.max(1, Math.round((now.getTime() - first.getTime()) / MS_PER_WEEK) + 1);
         setTotalWeeks(span);
 
-        // Derive 12-week subset for chart
-        const weekSet = new Set(weeks);
-        setRows(all.filter((r) => weekSet.has(r.week_start)));
         setLoading(false);
-      }, () => { if (!cancelled) setLoading(false); });
+      }, () => {
+        if (!cancelled) {
+          setError('Could not load all War attendance records.');
+          setLoading(false);
+        }
+      });
     return () => { cancelled = true; };
-  }, [weeks]);
+  }, [weeks, allTime, rangeLoaded, retryCount]);
 
-  return { rows, weeks, totalWeeks, allTimeRows, loading };
+  return {
+    rows, weeks, totalWeeks, allTimeRows, loading: !rangeLoaded && loading,
+    error: rangeLoaded ? null : error,
+    retry: () => setRetryCount((count) => count + 1),
+  };
 }
 
 function useTrainingStats(): {
@@ -238,7 +296,7 @@ export function PlayerStatsDashboard() {
   const [selectedWeek, setSelectedWeek] = useState<string | null>(null);
   const [allTime, setAllTime] = useState(false);
 
-  const warStats = useAttendanceStats();
+  const warStats = useAttendanceStats(allTime);
   const trainingStats = useTrainingStats();
 
   const warSourceRows = allTime ? warStats.allTimeRows : warStats.rows;
@@ -246,19 +304,20 @@ export function PlayerStatsDashboard() {
     () => buildStats(profiles, warSourceRows),
     [profiles, warSourceRows]
   );
+  const latestWeek = warStats.weeks[0];
   const allTimeWeeks = useMemo(() => {
     // Generate continuous weeks from program start to now, newest first.
     // The WeeklyTrendChart reverses the array, which results in oldest-left → newest-right.
     const first = new Date(PROGRAM_START_DATE + 'T00:00:00');
-    const last = getUpcomingSaturday(new Date());
-    const weeks: string[] = [];
+    const last = new Date(latestWeek + 'T00:00:00');
+    const weeks = new Set(warStats.allTimeRows.map((row) => row.week_start));
     let cur = new Date(last);
     while (cur >= first) {
-      weeks.push(formatISO(cur, { representation: 'date' }));
+      weeks.add(formatISO(cur, { representation: 'date' }));
       cur = addWeeks(cur, -1);
     }
-    return weeks;
-  }, [warStats.allTimeRows]);
+    return [...weeks].sort((firstWeek, secondWeek) => secondWeek.localeCompare(firstWeek));
+  }, [latestWeek, warStats.allTimeRows]);
   const trainingStatList = useMemo(
     () => buildStats(profiles, trainingStats.rows),
     [profiles, trainingStats.rows]
@@ -354,15 +413,15 @@ export function PlayerStatsDashboard() {
     );
   };
 
-  const SortIcon = ({ k }: { k: SortKey }) =>
-    sortKey === k ? <span className="ml-1 text-indigo-400">{sortDesc ? '▼' : '▲'}</span> : <span className="ml-1 text-slate-600">⇅</span>;
-
-  const Th = ({ label, k, right }: { label: string; k: SortKey; right?: boolean }) => (
+  const sortHeading = (label: string, key: SortKey, right = false) => (
     <th
       className={`px-3 py-3 text-xs font-semibold text-slate-400 cursor-pointer select-none hover:text-white transition-colors ${right ? 'text-right' : 'text-left'}`}
-      onClick={() => handleSort(k)}
+      onClick={() => handleSort(key)}
     >
-      {label}<SortIcon k={k} />
+      {label}
+      {sortKey === key
+        ? <span className="ml-1 text-indigo-400">{sortDesc ? '▼' : '▲'}</span>
+        : <span className="ml-1 text-slate-600">⇅</span>}
     </th>
   );
 
@@ -440,7 +499,12 @@ export function PlayerStatsDashboard() {
           </div>
         </div>
 
-        {loading ? (
+        {tab !== 'training' && warStats.error ? (
+          <div role="alert" className="flex flex-wrap items-center justify-center gap-3 p-8 text-sm text-red-300">
+            <p>{warStats.error}</p>
+            <button type="button" className="workspace-button" onClick={warStats.retry}>Retry</button>
+          </div>
+        ) : loading ? (
           <div className="p-12 text-center text-slate-500">Loading stats…</div>
         ) : (
           <>
@@ -451,8 +515,10 @@ export function PlayerStatsDashboard() {
                 const chartWeeks = allTime ? allTimeWeeks : warStats.weeks;
                 return (
                   <WeeklyTrendChart
+                    key={allTime ? 'all-weeks' : 'recent-weeks'}
                     weeks={chartWeeks}
                     rows={chartRows}
+                    startAtLatest={allTime}
                     onBarClick={(week) => setSelectedWeek(week === selectedWeek ? null : week)}
                   />
                 );
@@ -482,7 +548,7 @@ export function PlayerStatsDashboard() {
                 </div>
               ) : (
                 <ClassBreakdownChart
-                  rows={tab === 'war' ? warStats.rows : tab === 'training' ? trainingStats.rows : [...warStats.rows, ...trainingStats.rows]}
+                  rows={tab === 'war' ? warSourceRows : tab === 'training' ? trainingStats.rows : [...warStats.rows, ...trainingStats.rows]}
                   profiles={profiles}
                 />
               )}
@@ -528,16 +594,16 @@ export function PlayerStatsDashboard() {
             <table className="w-full text-sm">
               <thead className="bg-slate-800/60 border-b border-slate-700">
                 <tr>
-                  <Th label="Player" k="username" />
+                  {sortHeading('Player', 'username')}
                   <th className="px-3 py-3 text-xs font-semibold text-slate-400 text-left">Class</th>
-                  <Th label="⚡ Main Skill" k="main_skill" />
-                  <Th label="✦ Sub Skill" k="sub_skill" />
-                  {tab === 'summary' && <Th label="🎯 Active" k="active_score" right />}
-                  <Th label="✅ Join" k="join" right />
-                  <Th label="🤔 Maybe" k="maybe" right />
-                  <Th label="❌ Can't" k="not_join" right />
-                  <Th label="❓ Non-Select" k="non_select" right />
-                  {tab !== 'summary' && <Th label="Rate" k="attendance_rate" right />}
+                  {sortHeading('⚡ Main Skill', 'main_skill')}
+                  {sortHeading('✦ Sub Skill', 'sub_skill')}
+                  {tab === 'summary' && sortHeading('🎯 Active', 'active_score', true)}
+                  {sortHeading('✅ Join', 'join', true)}
+                  {sortHeading('🤔 Maybe', 'maybe', true)}
+                  {sortHeading("❌ Can't", 'not_join', true)}
+                  {sortHeading('❓ Non-Select', 'non_select', true)}
+                  {tab !== 'summary' && sortHeading('Rate', 'attendance_rate', true)}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">

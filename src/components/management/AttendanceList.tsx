@@ -1,3 +1,4 @@
+import { useId, useState } from 'react';
 import { format } from 'date-fns';
 import type { Attendance, Profile } from '../../types';
 import { downloadCsv } from '../../lib/exportCsv';
@@ -25,6 +26,8 @@ interface AttendanceListProps {
 }
 
 export function AttendanceList({ attendances, weekStartStr, allProfiles, profilesLoading, onMemberClick }: AttendanceListProps) {
+  const [showInactive, setShowInactive] = useState(false);
+  const inactiveListId = useId();
   // Build a lookup map so we can fill in profile data for any attendance
   // row whose cached .profile is missing (e.g. stale localStorage cache).
   const profileById = new Map((allProfiles ?? []).map((p) => [p.id, p]));
@@ -32,11 +35,11 @@ export function AttendanceList({ attendances, weekStartStr, allProfiles, profile
   const resolve = (a: Attendance) => a.profile ?? profileById.get(a.user_id);
 
   // Disabled members stay viewable but are excluded from all counts/calculations.
-  const isDisabledRow = (a: Attendance) => {
-    const p = resolve(a);
-    return p?.is_disabled === true;
-  };
-  const disabledAttendanceRows = attendances.filter(isDisabledRow);
+  const isDisabledRow = (a: Attendance) =>
+    (profileById.get(a.user_id)?.is_disabled ?? a.profile?.is_disabled) === true;
+  const disabledAttendanceByUser = new Map(
+    attendances.filter(isDisabledRow).map((a) => [a.user_id, a])
+  );
   const countedAttendances = attendances.filter((a) => !isDisabledRow(a));
 
   const byStatus = {
@@ -87,15 +90,15 @@ export function AttendanceList({ attendances, weekStartStr, allProfiles, profile
 
   return (
     <div className="bg-slate-900 rounded-2xl border border-slate-700 overflow-hidden">
-      <div className="px-4 py-3 border-b border-slate-700 flex items-center justify-between">
-        <h3 className="text-white font-bold">Attendance — {weekLabel}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-slate-700 px-4 py-3">
+        <h3 className="text-sm font-bold text-white sm:text-base">Attendance — {weekLabel}</h3>
         <div className="flex items-center gap-2">
-          <span className="text-slate-400 text-sm">
+          <span className="whitespace-nowrap text-sm text-slate-400">
             {countedAttendances.length}/{totalMembers ?? '…'} responses
           </span>
           <button
             onClick={handleExport}
-            className="text-xs px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-600 text-slate-300 hover:text-white hover:border-slate-500 transition-colors"
+            className="whitespace-nowrap rounded-lg border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
             title="Export to CSV (opens in Excel)"
           >
             ⬇ Export
@@ -188,20 +191,34 @@ export function AttendanceList({ attendances, weekStartStr, allProfiles, profile
         )}
 
         {disabledProfiles.length > 0 && (
-          <div className="p-4">
-            <div className="flex items-center gap-2 mb-3">
-              <span>🚫</span>
-              <span className="font-semibold text-sm text-slate-500">Disabled</span>
-              <span className="text-slate-600 text-xs">({disabledProfiles.length})</span>
-              <span className="text-slate-600 text-xs italic">· view only, excluded from counts</span>
-            </div>
-            <div className="space-y-2">
-              {disabledProfiles.map((p) => {
-                const att = disabledAttendanceRows.find((a) => a.user_id === p.id);
+          <div className="px-4 py-3">
+            <button
+              type="button"
+              aria-expanded={showInactive}
+              aria-controls={inactiveListId}
+              onClick={() => setShowInactive((open) => !open)}
+              className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-semibold text-slate-300 hover:bg-slate-800/70 hover:text-white focus-visible:outline-2 focus-visible:outline-indigo-400 motion-safe:transition-colors"
+            >
+              <span>Inactive players</span>
+              <span className="rounded-full bg-slate-800 px-2 py-0.5 text-xs tabular-nums text-slate-300">
+                {disabledProfiles.length}
+              </span>
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 20 20"
+                fill="none"
+                className={`ml-auto size-5 shrink-0 text-slate-400 motion-safe:transition-transform ${showInactive ? 'rotate-180' : ''}`}
+              >
+                <path d="m5 7.5 5 5 5-5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+            <div id={inactiveListId} hidden={!showInactive} className="mt-2 space-y-2 px-1 pb-1">
+              {showInactive && disabledProfiles.map((p) => {
+                const att = disabledAttendanceByUser.get(p.id);
                 return (
                   <div
                     key={p.id}
-                    className={`flex items-center gap-3 p-2 rounded-lg border border-slate-800 bg-slate-900/60 opacity-60 ${onMemberClick ? 'cursor-pointer hover:opacity-90 transition-all' : ''}`}
+                    className={`flex items-center gap-3 rounded-lg border border-slate-800 bg-slate-900/60 p-2 ${onMemberClick ? 'cursor-pointer transition-colors hover:bg-slate-800/70' : ''}`}
                     onClick={() => onMemberClick && onMemberClick(p.id)}
                   >
                     {p.avatar_url ? (
@@ -215,7 +232,7 @@ export function AttendanceList({ attendances, weekStartStr, allProfiles, profile
                       <p className="text-slate-300 text-sm font-medium truncate">
                         {p.character_name ?? p.username ?? 'Unknown'}
                       </p>
-                      <p className="text-slate-500 text-xs truncate">
+                      <p className="text-slate-400 text-xs truncate">
                         {p.username}
                         {p.character_class ? ` · ${p.character_class}` : ''}
                         {att ? ` · last response: ${att.status}` : ''}

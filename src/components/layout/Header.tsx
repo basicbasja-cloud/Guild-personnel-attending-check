@@ -4,6 +4,7 @@ import { useSyncStatus } from '../../hooks/useSyncStatus';
 import { supabase } from '../../lib/supabase';
 
 interface HeaderProps {
+  pageTitle: string;
   profile: Profile | null;
   onSignOut: () => void;
   onLogoColorChange?: (color: string) => void;
@@ -51,14 +52,14 @@ function ConnectionBadge() {
   }
 
   return (
-    <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-700 text-slate-400 text-xs font-medium select-none">
+    <span className="hidden sm:flex items-center gap-1.5 text-slate-400 text-xs font-medium">
       <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-      ONLINE
+      Online
     </span>
   );
 }
 
-export function Header({ profile, onSignOut, onLogoColorChange, onProfileClick }: HeaderProps) {
+export function Header({ pageTitle, profile, onSignOut, onLogoColorChange, onProfileClick }: HeaderProps) {
   // ── Theme toggle ────────────────────────────────────────────────────────
   const [isDark, setIsDark] = useState(() => {
     return document.documentElement.getAttribute('data-theme') !== 'light';
@@ -81,7 +82,7 @@ export function Header({ profile, onSignOut, onLogoColorChange, onProfileClick }
     { name: 'Emerald',  hex: '#059669' },
   ];
 
-  const savedColor = profile?.logo_color ?? localStorage.getItem('gwm_logo_color') ?? '#4f46e5';
+  const savedColor = profile?.logo_color ?? localStorage.getItem('gwm_logo_color') ?? '#d6af68';
   const [logoColor, setLogoColor] = useState<string>(savedColor);
   const [showPicker, setShowPicker] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -116,16 +117,18 @@ export function Header({ profile, onSignOut, onLogoColorChange, onProfileClick }
   };
 
   return (
-    <header className="bg-slate-900 border-b border-slate-700 px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between sticky top-0 z-40">
-      <div className="flex items-center gap-2 sm:gap-3">
+    <header className="workspace-header">
+      <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
         <div ref={pickerRef} className="relative">
           <button
             onClick={() => setShowPicker((p) => !p)}
-            className="w-8 h-8 min-w-[32px] rounded-lg flex items-center justify-center text-white font-bold text-sm hover:opacity-80 transition-opacity"
-            style={{ backgroundColor: logoColor }}
+            className="workspace-mark"
+            style={{ color: logoColor }}
             title="Change logo color"
           >
-            ⚔
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m12 3 7 3v5c0 4.5-2.6 7.7-7 10-4.4-2.3-7-5.5-7-10V6l7-3ZM9 12l2 2 4-5" />
+            </svg>
           </button>
           {showPicker && (
             <div className="absolute top-10 left-0 z-50 bg-slate-800 border border-slate-600 rounded-xl p-2 flex gap-1.5 shadow-2xl">
@@ -141,17 +144,17 @@ export function Header({ profile, onSignOut, onLogoColorChange, onProfileClick }
             </div>
           )}
         </div>
-        <h1 className="text-white font-bold text-base sm:text-lg hidden sm:block">Guild War Manager</h1>
+        <h1 className="workspace-page-title truncate">{pageTitle}</h1>
       </div>
 
       {profile && (
-        <div className="flex items-center gap-1.5 sm:gap-3">
+        <div className="flex shrink-0 items-center gap-0.5 sm:gap-2">
           <ConnectionBadge />
 
           {/* Theme toggle */}
           <button
             onClick={toggleTheme}
-            className="w-8 h-8 min-w-[32px] rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-700 transition-all duration-200 touch-manipulation"
+            className="workspace-icon-button"
             title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
           >
             {isDark ? (
@@ -168,7 +171,7 @@ export function Header({ profile, onSignOut, onLogoColorChange, onProfileClick }
           <button
             onClick={onProfileClick}
             disabled={!onProfileClick}
-            className={`flex items-center gap-1.5 sm:gap-2 rounded-lg px-1 py-0.5 transition-colors min-h-[36px]
+            className={`flex items-center gap-2 rounded-lg px-2 transition-colors min-h-11
               ${onProfileClick ? 'hover:bg-slate-700 cursor-pointer' : 'cursor-default'}`}
             title={onProfileClick ? 'My Profile' : undefined}
           >
@@ -183,10 +186,10 @@ export function Header({ profile, onSignOut, onLogoColorChange, onProfileClick }
                 {profile.username.charAt(0).toUpperCase()}
               </div>
             )}
-            <div className="hidden sm:block text-right">
-              <p className="text-white text-sm font-medium leading-tight">{profile.username}</p>
+            <div className="hidden md:block max-w-36 text-left">
+              <p className="truncate text-white text-sm font-medium leading-tight">{profile.username}</p>
               {profile.character_name && (
-                <p className="text-slate-400 text-xs leading-tight">
+                <p className="truncate text-slate-400 text-xs leading-tight">
                   {profile.character_name}
                   {profile.character_class ? ` · ${profile.character_class}` : ''}
                 </p>
@@ -194,20 +197,24 @@ export function Header({ profile, onSignOut, onLogoColorChange, onProfileClick }
             </div>
           </button>
           {profile.is_management ? (
-            <span className="bg-indigo-700 text-indigo-100 text-xs px-2 py-0.5 rounded-full font-medium">
+            <span className="hidden lg:inline bg-indigo-700 text-indigo-100 text-xs px-2 py-0.5 rounded-full font-medium">
               GM
             </span>
           ) : null}
           {profile.is_disabled === true ? (
-            <span className="bg-slate-700 text-slate-200 text-xs px-2 py-0.5 rounded-full font-medium border border-slate-500">
-              🚫 Disabled
+            <span className="hidden sm:inline text-xs text-slate-300">
+              Disabled
             </span>
           ) : null}
           <button
             onClick={onSignOut}
-            className="text-slate-400 hover:text-white text-xs sm:text-sm px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg hover:bg-slate-700 transition-colors touch-manipulation"
+            className="workspace-icon-button"
+            aria-label="Sign out"
+            title="Sign out"
           >
-            Sign out
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M10 4H4v16h6m4-12 4 4-4 4m-6-4h12" />
+            </svg>
           </button>
         </div>
       )}

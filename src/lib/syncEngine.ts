@@ -34,6 +34,7 @@ class SyncEngineClass {
   private liveListeners = new Set<Listener<boolean>>();
   private pendingListeners = new Set<Listener<number>>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private flushInFlight = false;
 
   constructor() {
     this.startTick();
@@ -58,6 +59,10 @@ class SyncEngineClass {
 
   getPendingCount() {
     return this.queue.size;
+  }
+
+  hasPendingWrites() {
+    return this.flushInFlight || this.queue.size > 0;
   }
 
   // ── Status ───────────────────────────────────────────────────────────────
@@ -117,12 +122,14 @@ class SyncEngineClass {
   }
 
   private async tick() {
+    if (this.flushInFlight) return;
     if (this.queue.size === 0 || this._status === 'offline') {
       if (this.queue.size === 0) this.stopTick(); // pause when idle
       return;
     }
 
     // Snapshot and clear queue — new mutations during async work stay queued
+    this.flushInFlight = true;
     const batch = [...this.queue.values()];
     batch.forEach((m) => this.queue.delete(m.key));
     this.notifyPending();
@@ -174,20 +181,21 @@ class SyncEngineClass {
       // If no new mutations arrived during the async work, go back to online
       if (this.queue.size === 0) this.stopTick(); // nothing left — pause ticker
       this.setStatus(this.queue.size > 0 ? 'syncing' : 'online');
-      this.notifyPending();
     } catch (err) {
       console.error('[SyncEngine] flush error:', err);
       // Re-queue failed mutations unless superseded by newer ones
       batch.forEach((m) => {
         if (!this.queue.has(m.key)) this.queue.set(m.key, m);
       });
-      this.notifyPending();
       this.setStatus('error');
       // Auto-recover after 3 s so the next tick can retry
       setTimeout(() => {
         if (this._status === 'error')
           this.setStatus(this.queue.size > 0 ? 'syncing' : 'online');
       }, 3000);
+    } finally {
+      this.flushInFlight = false;
+      this.notifyPending();
     }
   }
 }

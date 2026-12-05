@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useCallback } from 'react';
+import { lazy, Suspense, useState, useMemo, useRef, useCallback } from 'react';
 import { formatISO } from 'date-fns';
 import { getUpcomingSaturday, isDoubleWarWeek } from '../../lib/week';
 import { useAllProfiles } from '../../hooks/useAllProfiles';
@@ -8,15 +8,16 @@ import { KpiEntryModal } from './KpiEntryModal';
 import { invalidateKpiProfileCache } from '../../hooks/useKpiProfile';
 import type { ParsedKpiRow } from '../../lib/kpiExcel';
 import { useKpiBulkImport } from '../../hooks/useKpiBulkImport';
-import { SnakeGame } from './SnakeGame';
-import { MemoryMatch } from './MemoryMatch';
-import { ReactionTest } from './ReactionTest';
-import { AimTrainer } from './AimTrainer';
-import { SequenceMemory } from './SequenceMemory';
-import { PongGame } from './PongGame';
 import { useLeaderboard } from '../../hooks/useLeaderboard';
 import { Leaderboard } from './Leaderboard';
 import type { GameType } from '../../hooks/useLeaderboard';
+
+const SnakeGame = lazy(() => import('./SnakeGame').then((module) => ({ default: module.SnakeGame })));
+const MemoryMatch = lazy(() => import('./MemoryMatch').then((module) => ({ default: module.MemoryMatch })));
+const ReactionTest = lazy(() => import('./ReactionTest').then((module) => ({ default: module.ReactionTest })));
+const AimTrainer = lazy(() => import('./AimTrainer').then((module) => ({ default: module.AimTrainer })));
+const SequenceMemory = lazy(() => import('./SequenceMemory').then((module) => ({ default: module.SequenceMemory })));
+const PongGame = lazy(() => import('./PongGame').then((module) => ({ default: module.PongGame })));
 
 interface KpiStatsPageProps {
   currentUserId:  string;
@@ -59,7 +60,7 @@ export function KpiStatsPage({ currentUserId, isSuperManager, isManager, isDisab
   const { importing, results, bulkImport, reset: resetImport } = useKpiBulkImport();
   const [miniGamesOpen, setMiniGamesOpen] = useState(false);
   const [activeMiniGame, setActiveMiniGame] = useState<GameType>('snake');
-  const lb = useLeaderboard(activeMiniGame, currentUserId, isDisabled);
+  const lb = useLeaderboard(activeMiniGame, currentUserId, isDisabled, miniGamesOpen && !isDisabled);
 
   const isDouble      = useMemo(() => isDoubleWarWeek(weekStart), [weekStart]);
   // War 2 is stored as saturday+1 (Sunday slot) to keep the unique DB constraint intact
@@ -577,6 +578,7 @@ export function KpiStatsPage({ currentUserId, isSuperManager, isManager, isDisab
 
             {/* Game content */}
             <div className="px-4 sm:px-5 py-4 overflow-y-auto flex-1">
+              <Suspense fallback={<p role="status" className="py-6 text-center text-sm text-slate-400">Loading game…</p>}>
               {activeMiniGame === 'snake' && (
                 <SnakeGame
                   userId={currentUserId}
@@ -598,6 +600,7 @@ export function KpiStatsPage({ currentUserId, isSuperManager, isManager, isDisab
               {activeMiniGame === 'pong' && (
                 <PongGame onScore={(s) => lb.saveScore(currentUserId, profiles.find(p => p.id === currentUserId)?.username ?? 'Player', s)} />
               )}
+              </Suspense>
 
               {/* Leaderboard */}
               <Leaderboard

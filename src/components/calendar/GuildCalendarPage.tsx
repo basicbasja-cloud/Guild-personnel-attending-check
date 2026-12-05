@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useEffect } from 'react';
+import { lazy, Suspense, useState, useMemo, useCallback, useEffect } from 'react';
 import {
   format,
   startOfMonth,
@@ -20,10 +20,15 @@ import {
   useDraggable,
 } from '@dnd-kit/core';
 import type { DragEndEvent } from '@dnd-kit/core';
-import { useGuildEvents } from '../../hooks/useGuildEvents';
-import { TrainingAttendanceModal } from '../attendance/TrainingAttendanceModal';
-import { TrainingSetupModal } from '../attendance/TrainingSetupModal';
+import type { UseGuildEventsReturn } from '../../hooks/useGuildEvents';
 import type { GuildEvent, GuildEventColor, EventType } from '../../types';
+
+const TrainingAttendanceModal = lazy(() =>
+  import('../attendance/TrainingAttendanceModal').then((module) => ({ default: module.TrainingAttendanceModal }))
+);
+const TrainingSetupModal = lazy(() =>
+  import('../attendance/TrainingSetupModal').then((module) => ({ default: module.TrainingSetupModal }))
+);
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 const COLOR_MAP: Record<GuildEventColor, { bg: string; text: string; border: string; btn: string }> = {
@@ -380,12 +385,11 @@ export interface GuildCalendarPageProps {
   userId?: string;
   /** Disabled members are view-only: they cannot respond to training attendance. */
   isDisabled?: boolean;
-  /** When false (tab hidden), realtime + fetches pause; cache still renders. */
-  active?: boolean;
+  calendar: UseGuildEventsReturn;
 }
 
-export function GuildCalendarPage({ isManagement, userId = '', isDisabled = false, active = true }: GuildCalendarPageProps) {
-  const { events, loading, createEvent, updateEvent, updateEventDate, deleteEvent } = useGuildEvents(active);
+export function GuildCalendarPage({ isManagement, userId = '', isDisabled = false, calendar }: GuildCalendarPageProps) {
+  const { events, loading, createEvent, updateEvent, updateEventDate, deleteEvent } = calendar;
   const [currentMonth, setCurrentMonth] = useState(() => startOfMonth(new Date()));
   const [modalOpen, setModalOpen]       = useState(false);
   const [editingEvent, setEditingEvent] = useState<GuildEvent | null>(null);
@@ -627,6 +631,7 @@ export function GuildCalendarPage({ isManagement, userId = '', isDisabled = fals
 
       {/* Training Attendance Modal */}
       {trainingAttModalOpen && trainingEvent && (
+        <Suspense fallback={<TrainingLoading />}>
         <TrainingAttendanceModal
           event={trainingEvent}
           currentUserId={userId}
@@ -644,17 +649,20 @@ export function GuildCalendarPage({ isManagement, userId = '', isDisabled = fals
             setModalOpen(true);
           }}
         />
+        </Suspense>
       )}
     </DndContext>
 
       {/* Training Setup — full page, outside calendar DndContext to avoid nested DnD conflicts */}
       {trainingSetupModalOpen && trainingEvent && (
+        <Suspense fallback={<TrainingLoading />}>
         <TrainingSetupModal
           event={trainingEvent}
           currentUserId={userId}
           isManagement={isManagement}
           onClose={handleTrainingClose}
         />
+        </Suspense>
       )}
 
       {/* Read-only Event Detail Modal (non-management) */}
@@ -665,5 +673,13 @@ export function GuildCalendarPage({ isManagement, userId = '', isDisabled = fals
         />
       )}
     </>
+  );
+}
+
+function TrainingLoading() {
+  return (
+    <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-slate-950/70 text-sm text-slate-200">
+      Loading training…
+    </div>
   );
 }

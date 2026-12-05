@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
+import { withDbTiming } from '../lib/dbTiming';
 
 export interface AccessKey {
   id: string;
@@ -11,7 +12,7 @@ export interface AccessKey {
   notes: string | null;
 }
 
-export function useAccessKeys(adminPin: string | null) {
+export function useAccessKeys(adminPin: string | null, enabled = true) {
   const [keys, setKeys] = useState<AccessKey[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -20,10 +21,9 @@ export function useAccessKeys(adminPin: string | null) {
     setLoading(true);
     setError(null);
     try {
-      const { data, error: fetchError } = await supabase
-        .from('access_keys')
-        .select('*')
-        .order('created_at', { ascending: false });
+      const { data, error: fetchError } = await withDbTiming('GET', 'access_keys.list', (signal) =>
+        supabase.from('access_keys').select('*').order('created_at', { ascending: false }).abortSignal(signal)
+      );
 
       if (fetchError) throw fetchError;
       setKeys(data ?? []);
@@ -35,8 +35,8 @@ export function useAccessKeys(adminPin: string | null) {
   }, []);
 
   useEffect(() => {
-    fetchKeys();
-  }, [fetchKeys]);
+    if (adminPin && enabled) void fetchKeys();
+  }, [adminPin, enabled, fetchKeys]);
 
   const generateKey = async (): Promise<string | null> => {
     if (!adminPin) {

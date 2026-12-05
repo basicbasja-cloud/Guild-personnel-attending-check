@@ -1,12 +1,15 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
+import { shareRead } from '../lib/shareRead';
+import { withDbTiming } from '../lib/dbTiming';
 
 // ─── Meta cache (seasons + plans) ────────────────────────────────────────────
 const META_CACHE_KEY    = 'gwm_league_meta_v1';
-const META_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const META_NAVIGATION_CACHE_MS = 5_000;
 
 interface MetaCache { at: number; seasons: LeagueSeason[]; plans: LeaguePlan[]; }
 let metaMemCache: MetaCache | null = null;
+const pendingMeta = new Map<'meta', Promise<MetaCache>>();
 
 function readMetaLocal(): MetaCache | null {
   try { const r = localStorage.getItem(META_CACHE_KEY); return r ? JSON.parse(r) as MetaCache : null; } catch { return null; }
@@ -15,22 +18,36 @@ function writeMetaLocal(seasons: LeagueSeason[], plans: LeaguePlan[]) {
   try { localStorage.setItem(META_CACHE_KEY, JSON.stringify({ at: Date.now(), seasons, plans })); } catch { /**/ }
 }
 
-/** Preload league board seasons + plans. Call on login for instant tab open. */
-export async function preloadLeagueBoard(): Promise<void> {
-  if (metaMemCache && Date.now() - metaMemCache.at < META_CACHE_TTL_MS) return;
-  const local = readMetaLocal();
-  if (local && Date.now() - local.at < META_CACHE_TTL_MS) { metaMemCache = local; return; }
-  try {
+function saveLeagueMeta(seasons: LeagueSeason[], plans: LeaguePlan[]): MetaCache {
+  metaMemCache = { at: Date.now(), seasons, plans };
+  writeMetaLocal(seasons, plans);
+  return metaMemCache;
+}
+
+function loadLeagueMeta(force = false): Promise<MetaCache> {
+  if (!force && metaMemCache && Date.now() - metaMemCache.at < META_NAVIGATION_CACHE_MS) {
+    return Promise.resolve(metaMemCache);
+  }
+  return shareRead(pendingMeta, 'meta', async () => {
     const [seasonsRes, plansRes] = await Promise.all([
-      supabase.from('league_seasons').select('*').order('created_at', { ascending: false }),
-      supabase.from('league_plans').select('*').order('sort_order'),
+      withDbTiming('GET', 'league_seasons.list', (signal) =>
+        supabase.from('league_seasons').select('*').order('created_at', { ascending: false }).abortSignal(signal)
+      ),
+      withDbTiming('GET', 'league_plans.list', (signal) =>
+        supabase.from('league_plans').select('*').order('sort_order').abortSignal(signal)
+      ),
     ]);
-    if (seasonsRes.error || plansRes.error) return;
+    if (seasonsRes.error) throw seasonsRes.error;
+    if (plansRes.error) throw plansRes.error;
     const seasons = (seasonsRes.data ?? []) as LeagueSeason[];
     const plans   = (plansRes.data   ?? []) as LeaguePlan[];
-    metaMemCache  = { at: Date.now(), seasons, plans };
-    writeMetaLocal(seasons, plans);
-  } catch { /**/ }
+    return saveLeagueMeta(seasons, plans);
+  });
+}
+
+/** Start loading league metadata alongside the tab module. */
+export async function preloadLeagueBoard(): Promise<void> {
+  await loadLeagueMeta().catch(() => {});
 }
 
 // ─── Domain types ────────────────────────────────────────────────────────────
@@ -123,9 +140,10 @@ interface LeagueBoardState {
 }
 
 interface LeagueBoardActions {
-  setActivePlanId: (id: string) => void;
-  createSeason: (name: string) => Promise<LeagueSeason | null>;
-  createPlan: (seasonId: string, name: string) => Promise<LeaguePlan | null>;
+  setActivePlanId: (id: string | null) => void;
+  createSeason: (name: string) => Promise<LeagueSeason>;
+  createPlan: (seasonId: string, name: string) => Promise<LeaguePlan>;
+  deleteItem: (kind: 'season' | 'plan', id: string) => Promise<void>;
   /** Place or move a party on the map */
   upsertAssignment: (
     planId: string,
@@ -170,38 +188,26 @@ export function useLeagueBoard(active = true): UseLeagueBoardReturn {
       arrows:          [],
       drawings:        [],
       historicParties: [],
-      activePlanId:    meta?.plans[0]?.id ?? null,
+      activePlanId:    meta?.plans.find((plan) => plan.season_id === meta.seasons[0]?.id)?.id
+                        ?? meta?.plans[0]?.id ?? null,
       loading:         !meta, // skip spinner if we have cached data
       error:           null,
     };
   });
 
-  const reloadCounter = useRef(0);
-
-  const loadData = useCallback(async () => {
-    setState((s) => ({ ...s, loading: true, error: null }));
+  const loadData = useCallback(async (force = false) => {
+    setState((s) => ({ ...s, loading: force || !metaMemCache, error: null }));
     try {
-      const [seasonsRes, plansRes] = await Promise.all([
-        supabase.from('league_seasons').select('*').order('created_at', { ascending: false }),
-        supabase.from('league_plans').select('*').order('sort_order'),
-      ]);
-      if (seasonsRes.error) throw seasonsRes.error;
-      if (plansRes.error) throw plansRes.error;
-
-      const seasons = (seasonsRes.data ?? []) as LeagueSeason[];
-      const plans = (plansRes.data ?? []) as LeaguePlan[];
-      const firstPlanId = plans[0]?.id ?? null;
-
-      // Update meta cache
-      metaMemCache = { at: Date.now(), seasons, plans };
-      writeMetaLocal(seasons, plans);
+      const { seasons, plans } = await loadLeagueMeta(force);
 
       setState((s) => ({
         ...s,
         seasons,
         plans,
         loading: false,
-        activePlanId: s.activePlanId ?? firstPlanId,
+        activePlanId: plans.some((plan) => plan.id === s.activePlanId)
+          ? s.activePlanId
+          : plans.find((plan) => plan.season_id === seasons[0]?.id)?.id ?? plans[0]?.id ?? null,
       }));
     } catch (err) {
       console.error('[useLeagueBoard] loadData:', err);
@@ -212,7 +218,9 @@ export function useLeagueBoard(active = true): UseLeagueBoardReturn {
   const loadPlanData = useCallback(async (planId: string) => {
     try {
       const [assignRes, arrowRes, drawRes] = await Promise.all([
-        supabase.from('league_zone_assignments').select('*').eq('plan_id', planId),
+        supabase.from('league_zone_assignments')
+          .select('*, party:war_parties(id,icon,party_number,group:war_groups!inner(name))')
+          .eq('plan_id', planId),
         supabase.from('league_arrows').select('*').eq('plan_id', planId).order('phase'),
         supabase.from('league_drawings').select('*').eq('plan_id', planId).order('created_at'),
       ]);
@@ -220,36 +228,22 @@ export function useLeagueBoard(active = true): UseLeagueBoardReturn {
       if (arrowRes.error) throw arrowRes.error;
       if (drawRes.error) throw drawRes.error;
 
-      const assignments = (assignRes.data ?? []) as LeagueZoneAssignment[];
-
-      // Fetch party icon + name for every party referenced in this plan so icons
-      // render correctly even when the plan was created in a previous week.
-      const partyIds = [...new Set(assignments.map((a) => a.party_id).filter(Boolean) as string[])];
-      let historicParties: HistoricParty[] = [];
-      if (partyIds.length > 0) {
-        const { data: partyRows } = await supabase
-          .from('war_parties')
-          .select('id, icon, party_number, group_id, war_groups!inner(name)')
-          .in('id', partyIds);
-        if (partyRows) {
-          historicParties = (partyRows as unknown as Array<{
-            id: string;
-            icon: string | null;
-            party_number: number;
-            war_groups: { name: string };
-          }>).map((r) => ({
-            id: r.id,
-            icon: r.icon,
-            partyNumber: r.party_number,
-            groupName: r.war_groups.name,
-          }));
+      const parties = new Map<string, HistoricParty>();
+      const assignments = ((assignRes.data ?? []) as unknown as (LeagueZoneAssignment & {
+        party: { id: string; icon: string | null; party_number: number; group: { name: string } | null } | null;
+      })[]).map(({ party, ...assignment }) => {
+        if (party?.group) {
+          parties.set(party.id, {
+            id: party.id, icon: party.icon, partyNumber: party.party_number, groupName: party.group.name,
+          });
         }
-      }
+        return assignment;
+      });
 
-      setState((s) => ({
+      setState((s) => s.activePlanId !== planId ? s : ({
         ...s,
         assignments,
-        historicParties,
+        historicParties: [...parties.values()],
         arrows: (arrowRes.data ?? []) as LeagueArrow[],
         drawings: (drawRes.data ?? []).map((d) => ({
           ...d,
@@ -266,7 +260,7 @@ export function useLeagueBoard(active = true): UseLeagueBoardReturn {
   useEffect(() => {
     if (!active) return;
     loadData();
-  }, [loadData, active, reloadCounter.current]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loadData, active]);
 
   // Reload plan data when active plan changes
   useEffect(() => {
@@ -314,32 +308,77 @@ export function useLeagueBoard(active = true): UseLeagueBoardReturn {
 
   // ── Actions ──────────────────────────────────────────────────────────
 
-  const setActivePlanId = useCallback((id: string) => {
-    setState((s) => ({ ...s, activePlanId: id }));
+  const setActivePlanId = useCallback((id: string | null) => {
+    setState((s) => s.activePlanId === id ? s : ({
+      ...s, activePlanId: id, assignments: [], arrows: [], drawings: [], historicParties: [],
+    }));
   }, []);
 
-  const createSeason = useCallback(async (name: string): Promise<LeagueSeason | null> => {
-    const { data, error } = await supabase
-      .from('league_seasons').insert({ name }).select().single();
-    if (error) { console.error('[useLeagueBoard] createSeason:', error); return null; }
-    const season = data as LeagueSeason;
-    setState((s) => ({ ...s, seasons: [season, ...s.seasons] }));
+  const createSeason = useCallback(async (name: string): Promise<LeagueSeason> => {
+    const { data, error } = await supabase.rpc('create_league_season_with_plan', { season_name: name });
+    let season: LeagueSeason;
+    let plan: LeaguePlan | null = null;
+    if (error?.code === 'PGRST202') {
+      // Preserve season creation on projects still using the original schema.
+      const legacy = await supabase.from('league_seasons').insert({ name }).select().single();
+      if (legacy.error) throw legacy.error;
+      season = legacy.data as LeagueSeason;
+    } else {
+      if (error) throw error;
+      ({ season, plan } = data as { season: LeagueSeason; plan: LeaguePlan });
+    }
+    if (metaMemCache) saveLeagueMeta([season, ...metaMemCache.seasons], plan ? [...metaMemCache.plans, plan] : metaMemCache.plans);
+    setState((s) => ({
+      ...s, seasons: [season, ...s.seasons], plans: plan ? [...s.plans, plan] : s.plans, activePlanId: plan?.id ?? null,
+      assignments: [], arrows: [], drawings: [], historicParties: [],
+    }));
     return season;
   }, []);
 
-  const createPlan = useCallback(async (seasonId: string, name: string): Promise<LeaguePlan | null> => {
-    const { data: last } = await supabase
+  const createPlan = useCallback(async (seasonId: string, name: string): Promise<LeaguePlan> => {
+    const { data: last, error: readError } = await supabase
       .from('league_plans').select('sort_order').eq('season_id', seasonId)
-      .order('sort_order', { ascending: false }).limit(1).single();
+      .order('sort_order', { ascending: false }).limit(1).maybeSingle();
+    if (readError) throw readError;
     const nextOrder = ((last as { sort_order: number } | null)?.sort_order ?? -1) + 1;
 
     const { data, error } = await supabase
       .from('league_plans').insert({ season_id: seasonId, name, sort_order: nextOrder })
       .select().single();
-    if (error) { console.error('[useLeagueBoard] createPlan:', error); return null; }
+    if (error) throw error;
     const plan = data as LeaguePlan;
-    setState((s) => ({ ...s, plans: [...s.plans, plan], activePlanId: plan.id }));
+    if (metaMemCache) saveLeagueMeta(metaMemCache.seasons, [...metaMemCache.plans, plan]);
+    setState((s) => ({
+      ...s, plans: [...s.plans, plan], activePlanId: plan.id,
+      assignments: [], arrows: [], drawings: [], historicParties: [],
+    }));
     return plan;
+  }, []);
+
+  const deleteItem = useCallback(async (kind: 'season' | 'plan', id: string): Promise<void> => {
+    const { error } = await supabase.rpc('delete_league_item', { item_kind: kind, item_id: id });
+    if (error) throw error;
+    if (metaMemCache) {
+      const { seasons, plans } = metaMemCache;
+      saveLeagueMeta(
+        kind === 'season' ? seasons.filter((season) => season.id !== id) : seasons,
+        plans.filter((plan) => kind === 'season' ? plan.season_id !== id : plan.id !== id),
+      );
+    }
+    setState((s) => {
+      const seasons = kind === 'season' ? s.seasons.filter((season) => season.id !== id) : s.seasons;
+      const plans = s.plans.filter((plan) => kind === 'season' ? plan.season_id !== id : plan.id !== id);
+      if (plans.some((plan) => plan.id === s.activePlanId)) return { ...s, seasons, plans };
+
+      const previousSeason = s.plans.find((plan) => plan.id === s.activePlanId)?.season_id;
+      const nextPlan = plans.find((plan) => plan.season_id === previousSeason)
+        ?? plans.find((plan) => plan.season_id === seasons[0]?.id)
+        ?? plans[0];
+      return {
+        ...s, seasons, plans, activePlanId: nextPlan?.id ?? null,
+        assignments: [], arrows: [], drawings: [], historicParties: [],
+      };
+    });
   }, []);
 
   const upsertAssignment = useCallback(async (
@@ -481,8 +520,7 @@ export function useLeagueBoard(active = true): UseLeagueBoardReturn {
   }, []);
 
   const reload = useCallback(() => {
-    reloadCounter.current += 1;
-    loadData();
+    void loadData(true);
   }, [loadData]);
 
   const addDrawing = useCallback(async (
@@ -528,6 +566,7 @@ export function useLeagueBoard(active = true): UseLeagueBoardReturn {
     setActivePlanId,
     createSeason,
     createPlan,
+    deleteItem,
     upsertAssignment,
     removeAssignment,
     moveAssignment,

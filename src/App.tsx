@@ -1,13 +1,15 @@
 import { useState, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
+import { preload } from 'react-dom';
 import { useAuth } from './hooks/useAuth';
+import { preloadProfiles } from './hooks/useAllProfiles';
 import { LoginPage } from './components/auth/LoginPage';
 import { AccessKeyGatePage } from './components/auth/AccessKeyGatePage';
 import { Header } from './components/layout/Header';
+import { AppNavigation, type AppTab, type NavigationItem } from './components/layout/AppNavigation';
 import { AttendancePage } from './components/attendance/AttendancePage';
 import type { PartySummaryWithMembers } from './components/league/LeagueBoardPage';
 import { MemberOfTheWeekBanner } from './components/motw/MemberOfTheWeekBanner';
-import { Badge } from './components/ui/Badge';
-import { useWarSetup } from './hooks/useWarSetup';
+import { preloadWarSetup, useWarSetup } from './hooks/useWarSetup';
 import { useGuildEvents } from './hooks/useGuildEvents';
 import { useTrainingNotification } from './hooks/useTrainingNotification';
 import { FloatingNotification } from './components/ui/FloatingNotification';
@@ -46,7 +48,7 @@ const AnnouncementsPage = lazy(() =>
   import('./components/announcements/AnnouncementsPage').then((m) => ({ default: m.AnnouncementsPage }))
 );
 
-type Tab = 'attendance' | 'management' | 'roster' | 'admin' | 'dashboard' | 'response-log' | 'league' | 'calendar' | 'kpi' | 'announcements';
+type Tab = AppTab;
 
 function PageFallback() {
   return (
@@ -62,6 +64,24 @@ function AppContent() {
   // Once a tab has been opened it stays mounted (hidden) to preserve state.
   const [visitedTabs, setVisitedTabs] = useState<Set<Tab>>(() => new Set<Tab>(['attendance']));
   const openTab = useCallback((id: Tab) => {
+    if (id === 'roster' || id === 'management' || id === 'dashboard' || id === 'kpi' || id === 'response-log') {
+      void preloadProfiles();
+    }
+    if (id === 'management') void preloadWarSetup();
+    if (id === 'response-log') {
+      void import('./hooks/useAttendanceResponseLog').then(({ preloadResponseLog }) => preloadResponseLog()).catch(() => {});
+    }
+    if (id === 'kpi') {
+      void import('./hooks/useKpiBoard').then(({ preloadKpiBoard }) => preloadKpiBoard()).catch(() => {});
+    }
+    if (id === 'announcements') {
+      void import('./hooks/useAnnouncements').then(({ preloadAnnouncements }) => preloadAnnouncements()).catch(() => {});
+    }
+    if (id === 'league') {
+      preload(`${import.meta.env.BASE_URL}league-map.jpg`, { as: 'image' });
+      void import('./hooks/useLeagueBoard').then(({ preloadLeagueBoard }) => preloadLeagueBoard()).catch(() => {});
+      void preloadWarSetup();
+    }
     setTab(id);
     setVisitedTabs((prev) => {
       if (prev.has(id)) return prev;
@@ -81,8 +101,10 @@ function AppContent() {
     useTrainingNotification(auth.profile?.id ?? '');
 
   // ── Guild events (for training badge on calendar tab) ──────────────
-  // The Calendar tab has its own instance; keep only one subscription active.
-  const { events: guildEvents } = useGuildEvents(tab !== 'calendar');
+  const calendar = useGuildEvents(
+    auth.profile?.access_granted === true && auth.session !== null
+  );
+  const { events: guildEvents } = calendar;
 
   // ── Notification badges ────────────────────────────────────────────
   const [announcementIds, setAnnouncementIds] = useState<string[]>([]);
@@ -181,75 +203,53 @@ function AppContent() {
   if (!auth.profile.access_granted) {
     return <AccessKeyGatePage />;
   }
+  const currentUserId = auth.profile.id;
 
-  const tabs: { id: Tab; label: string; emoji: string; mgmtOnly?: boolean }[] = [
-    { id: 'attendance', label: 'Attendance', emoji: '📋' },
-    { id: 'roster', label: 'Roster', emoji: '👥' },
-    { id: 'announcements', label: 'Announcements', emoji: '📢' },
-    { id: 'management', label: 'War Setup', emoji: '⚔️', mgmtOnly: true },
-    { id: 'dashboard', label: 'Analytics', emoji: '📊', mgmtOnly: true },
-    { id: 'response-log', label: 'Response Times', emoji: '🕒', mgmtOnly: true },
-    { id: 'league', label: 'League Board', emoji: '🗺️' },
-    { id: 'calendar', label: 'Guild Event Schedule', emoji: '📅' },
-    { id: 'kpi',   label: 'KPI Stats',  emoji: '🏆' },
-    { id: 'admin', label: 'Admin Mode', emoji: '🔐', mgmtOnly: true },
+  const tabs: NavigationItem[] = [
+    { id: 'attendance', label: 'Attendance' },
+    { id: 'management', label: 'War Setup', shortLabel: 'War Setup' },
+    { id: 'roster', label: 'Roster' },
+    { id: 'league', label: 'League Board', shortLabel: 'League' },
+    { id: 'announcements', label: 'Announcements', count: badgeUnread },
+    { id: 'calendar', label: 'Guild Calendar', count: trainingBadgeCount },
+    { id: 'kpi', label: 'KPI Stats' },
+    { id: 'dashboard', label: 'Analytics', adminOnly: true },
+    { id: 'response-log', label: 'Response Times', adminOnly: true },
+    { id: 'admin', label: 'Admin Mode' },
   ];
-
-  const visibleTabs = tabs.filter((t) => {
-    if (!t.mgmtOnly) return true;
-    if (t.id === 'admin') return true;
-    if (t.id === 'management') return true;
-    return auth.profile?.is_management;
-  });
+  const visibleTabs = tabs.filter((item) => !item.adminOnly || auth.profile?.is_management);
+  const pageTitle = visibleTabs.find((item) => item.id === tab)?.label ?? 'Attendance';
 
   return (
     <ClassCatalogProvider>
-      <div className="min-h-screen bg-slate-950 flex flex-col">
+      <div className="workspace-shell">
+        <AppNavigation
+          items={visibleTabs}
+          active={tab}
+          onNavigate={(id) => {
+            openTab(id);
+            if (id === 'calendar') dismissTrainingNotif();
+            if (id === 'announcements') handleTabOpened();
+            window.scrollTo({ top: 0 });
+          }}
+        />
+        <div className="workspace-content">
         <Header
+            pageTitle={pageTitle}
             profile={auth.profile}
             onSignOut={auth.signOut}
-            onProfileClick={() => setMyProfileOpen(true)}
+            onProfileClick={() => {
+              void import('./hooks/useProfilePage').then(({ preloadProfilePage }) => preloadProfilePage(currentUserId)).catch(() => {});
+              setMyProfileOpen(true);
+            }}
           />
         <MemberOfTheWeekBanner
           isManagement={auth.profile.is_management}
           userId={auth.profile.id}
         />
 
-        {/* Tab navigation */}
-        <div className="bg-slate-900 border-b border-slate-700 px-2 sm:px-4 overflow-x-auto scrollbar-hide">
-          <div className="flex gap-1 max-w-screen-2xl mx-auto w-max min-w-full">
-            {visibleTabs.map((t) => (
-              <button
-                key={t.id}
-                onClick={() => {
-                  openTab(t.id);
-                  if (t.id === 'calendar') {
-                    dismissTrainingNotif();
-                  }
-                  if (t.id === 'announcements') {
-                    try { localStorage.setItem('gwm_last_read_announcement', announcementIds[0] ?? ''); } catch {}
-                  }
-                }}
-                className={`shrink-0 flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-medium border-b-2 transition-colors min-h-[44px] touch-manipulation
-                  ${
-                    tab === t.id
-                      ? 'border-indigo-500 text-indigo-400'
-                      : 'border-transparent text-slate-400 hover:text-white'
-                  }`}
-              >
-                <span className="text-base sm:text-base leading-none">{t.emoji}</span>
-                <span className="flex items-center gap-1.5 whitespace-nowrap">
-                  {t.label}
-                  {t.id === 'announcements' && <Badge count={badgeUnread} />}
-                  {t.id === 'calendar' && <Badge count={trainingBadgeCount} pulse />}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-
         {/* Page content */}
-        <main className="flex-1 overflow-auto">
+        <main className="workspace-main">
           <Suspense fallback={<PageFallback />}>
           {tab === 'attendance' && (
             <AttendancePage profile={auth.profile} onUpdateProfile={auth.updateProfile} />
@@ -281,7 +281,6 @@ function AppContent() {
           {visitedTabs.has('league') && (
             <div className={tab === 'league' ? '' : 'hidden'}>
               <LeagueBoardPage
-                userId={auth.profile.id}
                 isManagement={auth.profile.is_management}
                 parties={partySummaries}
                 active={tab === 'league'}
@@ -298,7 +297,7 @@ function AppContent() {
                 isManagement={auth.profile.is_management}
                 userId={auth.profile.id}
                 isDisabled={auth.profile.is_disabled === true}
-                active={tab === 'calendar'}
+                calendar={calendar}
               />
             </div>
           )}
@@ -312,6 +311,7 @@ function AppContent() {
           )}
           </Suspense>
         </main>
+        </div>
 
         {/* Floating training notification */}
         {trainingNotif && !trainingNotifDismissed && (

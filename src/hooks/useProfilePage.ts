@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
+import { shareRead } from '../lib/shareRead';
+import { withDbTiming } from '../lib/dbTiming';
 import type { Profile, ProfileSkill } from '../types';
 
 const CACHE_PREFIX = 'gwm_profile_v1_';
@@ -10,6 +12,7 @@ interface ProfilePageCache {
   profile: Profile;
   skills: ProfileSkill[];
 }
+const pendingReads = new Map<string, Promise<ProfilePageCache>>();
 
 function readCache(userId: string): ProfilePageCache | null {
   try {
@@ -31,7 +34,34 @@ function writeCache(userId: string, profile: Profile, skills: ProfileSkill[]) {
 }
 
 export function evictProfilePageCache(userId: string) {
+  pendingReads.delete(userId);
   try { localStorage.removeItem(CACHE_PREFIX + userId); } catch { /**/ }
+}
+
+function loadProfilePage(userId: string): Promise<ProfilePageCache> {
+  const cached = readCache(userId);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return Promise.resolve(cached);
+  const request: Promise<ProfilePageCache> = shareRead(pendingReads, userId, async () => {
+    const [profileRes, skillsRes] = await Promise.all([
+      withDbTiming('GET', 'profiles.detail', (signal) =>
+        supabase.from('profiles').select('*').eq('id', userId).abortSignal(signal).single()
+      ),
+      withDbTiming('GET', 'profile_skills.list', (signal) =>
+        supabase.from('profile_skills').select('*').eq('user_id', userId)
+          .order('skill_type').order('sort_order').abortSignal(signal)
+      ),
+    ]);
+    if (profileRes.error) throw profileRes.error;
+    const profile = profileRes.data as Profile;
+    const skills = skillsRes.error ? cached?.skills ?? [] : (skillsRes.data ?? []) as ProfileSkill[];
+    if (!skillsRes.error && pendingReads.get(userId) === request) writeCache(userId, profile, skills);
+    return { at: Date.now(), profile, skills };
+  });
+  return request;
+}
+
+export async function preloadProfilePage(userId: string): Promise<void> {
+  await loadProfilePage(userId).catch(() => {});
 }
 
 export interface UseProfilePageReturn {
@@ -58,31 +88,28 @@ export function useProfilePage(userId: string | null): UseProfilePageReturn {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchData = useCallback(async (uid: string) => {
-    const cached = readCache(uid);
-    if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
-      setProfile(cached.profile);
-      setSkills(cached.skills);
-      return;
-    }
-    setLoading(true);
-    const [profileRes, skillsRes] = await Promise.all([
-      supabase.from('profiles').select('*').eq('id', uid).single(),
-      supabase.from('profile_skills').select('*').eq('user_id', uid).order('skill_type').order('sort_order'),
-    ]);
-    setLoading(false);
-    if (profileRes.error) { setError(profileRes.error.message); return; }
-    const p = profileRes.data as Profile;
-    const s = (skillsRes.data ?? []) as ProfileSkill[];
-    setProfile(p);
-    setSkills(s);
-    writeCache(uid, p, s);
-  }, []);
-
   useEffect(() => {
-    if (!userId) { setProfile(null); setSkills([]); return; }
-    fetchData(userId);
-  }, [userId, fetchData]);
+    let cancelled = false;
+    const cached = userId ? readCache(userId) : null;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setProfile(cached?.profile ?? null);
+      setSkills(cached?.skills ?? []);
+      setLoading(Boolean(userId) && !cached);
+      setError(null);
+    });
+    if (!userId) return () => { cancelled = true; };
+    loadProfilePage(userId).then(({ profile: freshProfile, skills: freshSkills }) => {
+      if (cancelled) return;
+      setProfile(freshProfile);
+      setSkills(freshSkills);
+    }).catch((loadError: { message?: string }) => {
+      if (!cancelled) setError(loadError.message ?? 'Failed to load profile');
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [userId]);
 
   const addSkill = useCallback(async (type: ProfileSkill['skill_type'], name: string, level: number | null) => {
     if (!userId || !profile) return;

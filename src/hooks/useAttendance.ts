@@ -6,6 +6,7 @@ import { getUpcomingSaturday } from '../lib/week';
 import type { Attendance, AttendanceStatus } from '../types';
 
 const WEEK_ATTENDANCE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const REALTIME_BATCH_MS = 120;
 const WEEK_ATTENDANCE_STORAGE_PREFIX = 'gwm_att_v1_';
 // Bump when the cached row shape changes so older/partial entries are dropped.
 const WEEK_ATTENDANCE_CACHE_VERSION = 2;
@@ -39,7 +40,7 @@ async function fetchWeekRows(weekStartStr: string): Promise<Attendance[]> {
           .select(`
             id,user_id,week_start,status,created_at,updated_at,set_by,
             profile:user_id(id,discord_id,username,avatar_url,character_name,character_class,main_skill_name,main_skill_level,sub_skill_name,sub_skill_level,is_management,is_admin,created_at),
-            set_by_profile:set_by(id,discord_id,username,avatar_url,character_name,character_class,main_skill_name,main_skill_level,sub_skill_name,sub_skill_level,is_management,is_admin,created_at)
+            set_by_profile:set_by(id,username)
           `)
           .eq('week_start', weekStartStr)
           .order('created_at', { ascending: true })
@@ -75,6 +76,10 @@ async function fetchWeekRows(weekStartStr: string): Promise<Attendance[]> {
  * request with useAttendance, so the page still issues only one query.
  */
 export function warmAttendanceForWeek(weekStartStr: string): Promise<Attendance[]> {
+  const cached = getCachedWeek(weekStartStr);
+  if (cached && Date.now() - cached.at < WEEK_ATTENDANCE_CACHE_TTL_MS) {
+    return Promise.resolve(cached.rows);
+  }
   return fetchWeekRows(weekStartStr);
 }
 // ── End shared fetch deduplication ────────────────────────────────────────
@@ -105,22 +110,12 @@ function persistWeek(weekStr: string, entry: WeekAttendanceCacheEntry) {
   }
 }
 
-/**
- * Eagerly warm the attendance cache for the current week.
- * Call this right after login so every tab opens instantly.
- */
-export async function preloadAttendance(weekStart?: Date): Promise<void> {
-  const weekStartStr = formatISO(getUpcomingSaturday(weekStart ?? new Date()), { representation: 'date' });
-  let cached = weekAttendanceCache.get(weekStartStr);
-  if (!cached) {
-    const persisted = readPersistedWeek(weekStartStr);
-    if (persisted) {
-      weekAttendanceCache.set(weekStartStr, persisted);
-      cached = persisted;
-    }
-  }
-  if (cached && Date.now() - cached.at < WEEK_ATTENDANCE_CACHE_TTL_MS) return;
-  await fetchWeekRows(weekStartStr).catch((err) => { console.error('[preloadAttendance]', err); });
+function getCachedWeek(weekStr: string): WeekAttendanceCacheEntry | null {
+  const cached = weekAttendanceCache.get(weekStr);
+  if (cached) return cached;
+  const persisted = readPersistedWeek(weekStr);
+  if (persisted) weekAttendanceCache.set(weekStr, persisted);
+  return persisted;
 }
 
 export function useAttendance(userId: string | null, weekStart?: Date, enabled = true) {
@@ -128,8 +123,12 @@ export function useAttendance(userId: string | null, weekStart?: Date, enabled =
   const weekStartStr = formatISO(currentWeekStart, { representation: 'date' });
   const channelInstanceIdRef = useRef(`att-${Math.random().toString(36).slice(2, 10)}`);
 
-  const [attendance, setAttendance] = useState<Attendance | null>(null);
-  const [weekAttendances, setWeekAttendances] = useState<Attendance[]>([]);
+  const [weekAttendances, setWeekAttendances] = useState<Attendance[]>(
+    () => (enabled ? getCachedWeek(weekStartStr)?.rows ?? [] : [])
+  );
+  const [attendance, setAttendance] = useState<Attendance | null>(
+    () => weekAttendances.find((row) => row.user_id === userId) ?? null
+  );
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -139,20 +138,22 @@ export function useAttendance(userId: string | null, weekStart?: Date, enabled =
   // the user's own attendance record without an extra round-trip).
   // Uses the module-level deduplicating fetchWeekRows so concurrent calls
   // from multiple hook instances share a single in-flight DB request.
-  const refreshSilent = useCallback(async (): Promise<Attendance[]> => {
+  const refreshSilent = useCallback(async (isCurrent: () => boolean = () => true): Promise<Attendance[]> => {
     try {
       const rows = await fetchWeekRows(weekStartStr);
-      setWeekAttendances(rows);
+      if (isCurrent()) setWeekAttendances(rows);
       return rows;
     } catch (err) {
       // Fail-fast timeout (see withDbTiming): keep showing cached rows instead
       // of a spinner pileup. Only surface an error when we have nothing cached.
-      setWeekAttendances((prev) => {
-        if (prev.length === 0) {
-          setError((err as { message?: string }).message ?? 'Failed to fetch attendance');
-        }
-        return prev;
-      });
+      if (isCurrent()) {
+        setWeekAttendances((prev) => {
+          if (prev.length === 0) {
+            setError((err as { message?: string }).message ?? 'Failed to fetch attendance');
+          }
+          return prev;
+        });
+      }
       return [];
     }
   }, [weekStartStr]);
@@ -174,32 +175,18 @@ export function useAttendance(userId: string | null, weekStart?: Date, enabled =
     let cancelled = false;
     // Seed from in-memory cache first; fall back to localStorage so users
     // always see their last-known data instantly on every page open.
-    let cached = weekAttendanceCache.get(weekStartStr);
-    if (!cached) {
-      const persisted = readPersistedWeek(weekStartStr);
-      if (persisted) {
-        weekAttendanceCache.set(weekStartStr, persisted);
-        cached = persisted;
-      }
-    }
+    const cached = getCachedWeek(weekStartStr);
     const isCacheFresh =
       !!cached && Date.now() - cached.at < WEEK_ATTENDANCE_CACHE_TTL_MS;
 
-    if (cached && cached.rows.length > 0) {
-      setWeekAttendances(cached.rows);
-      if (userId) {
-        setAttendance(cached.rows.find((a) => a.user_id === userId) ?? null);
-      } else {
-        setAttendance(null);
-      }
-    }
+    const cachedRows = cached?.rows ?? [];
+    setWeekAttendances(cachedRows);
+    setAttendance(cachedRows.find((row) => row.user_id === userId) ?? null);
 
-    // Only show a loading spinner when we have NO cached data at all.
-    // If we have stale cache, show it instantly and revalidate silently.
-    setLoading(!(cached && cached.rows.length > 0));
+    setLoading(cachedRows.length === 0);
 
     if (!isCacheFresh) {
-      refreshSilent()
+      refreshSilent(() => !cancelled)
         .then((rows) => {
           if (cancelled) return;
           if (userId) {
@@ -218,36 +205,41 @@ export function useAttendance(userId: string | null, weekStart?: Date, enabled =
     };
   }, [enabled, refreshSilent, userId, weekStartStr]);
 
-  // Real-time subscription – updates all open clients the moment any
-  // attendance record for the current week is inserted, updated, or deleted.
+  // Group bursts of changes into a single fetch for the displayed week.
   useEffect(() => {
     if (!enabled) return;
 
-    // Guard against concurrent fetches triggered by rapid realtime events.
-    // If a refresh is already in-flight, we coalesce any subsequent events
-    // into a single follow-up fetch instead of stacking unbounded requests.
+    let disposed = false;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let refreshInFlight = false;
     let pendingRefresh = false;
 
-    async function handleRealtimeChange() {
+    function scheduleRefresh() {
+      if (disposed) return;
       if (refreshInFlight) {
         pendingRefresh = true;
         return;
       }
+      if (refreshTimer === undefined) {
+        refreshTimer = setTimeout(() => {
+          refreshTimer = undefined;
+          void refreshFromRealtime();
+        }, REALTIME_BATCH_MS);
+      }
+    }
+
+    async function refreshFromRealtime() {
       refreshInFlight = true;
       pendingRefresh = false;
       try {
-        const allData = await refreshSilent();
-        if (userId) {
+        const allData = await refreshSilent(() => !disposed);
+        if (!disposed && userId) {
           const ownRecord = allData.find((a) => a.user_id === userId) ?? null;
           setAttendance(ownRecord);
         }
       } finally {
         refreshInFlight = false;
-        if (pendingRefresh) {
-          pendingRefresh = false;
-          handleRealtimeChange();
-        }
+        if (pendingRefresh) scheduleRefresh();
       }
     }
 
@@ -262,11 +254,13 @@ export function useAttendance(userId: string | null, weekStart?: Date, enabled =
           table: 'attendance',
           filter: `week_start=eq.${weekStartStr}`,
         },
-        () => { handleRealtimeChange(); }
+        scheduleRefresh
       )
       .subscribe();
 
     return () => {
+      disposed = true;
+      clearTimeout(refreshTimer);
       // Unsubscribe first so Supabase closes the socket cleanly before
       // removing the channel. Without this, React StrictMode double-mount
       // teardown races the WS handshake and logs a noisy (but harmless)
@@ -297,7 +291,7 @@ export function useAttendance(userId: string | null, weekStart?: Date, enabled =
           status,
           created_at: now,
           updated_at: now,
-          set_by: targetId === userId ? (prevAttendance ? (prevAttendance as any).set_by ?? null : null) : userId,
+          set_by: targetId === userId ? prevAttendance?.set_by ?? null : userId,
           set_by_profile: null,
         };
 

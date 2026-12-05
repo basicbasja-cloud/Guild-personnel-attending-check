@@ -31,7 +31,7 @@ export interface Attendance {
   created_at: string;
   updated_at: string;
   set_by?: string | null;
-  set_by_profile?: Profile | null;
+  set_by_profile?: Pick<Profile, 'id' | 'username'> | null;
   profile?: Profile;
 }
 
