@@ -1,0 +1,1 @@
+var e=`gwm_minigame_bests`;function t(){try{let t=localStorage.getItem(e);return t?JSON.parse(t):{}}catch{return{}}}function n(t){try{localStorage.setItem(e,JSON.stringify(t))}catch{}}function r(e){return t()[e]??0}function i(e,r){let i=t(),a=i[e]??0;return r>a?(i[e]=r,n(i),{isNewBest:!0,best:r}):{isNewBest:!1,best:a}}export{i as n,r as t};
