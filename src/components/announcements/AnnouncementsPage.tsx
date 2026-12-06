@@ -105,7 +105,7 @@ export function AnnouncementsPage({ isManagement, userId, onAnnouncementsLoaded,
       {!loading && announcements.length === 0 && (
         <div className="text-center py-20">
           <div className="text-5xl mb-4">📢</div>
-          <h2 className="text-(--color-text-primary) text-lg font-bold mb-2">No announcements yet</h2>
+          <h2 className="workspace-section-title mb-2">No announcements yet</h2>
           <p className="text-(--color-text-secondary) text-sm max-w-md mx-auto">
             {isManagement
               ? 'Create your first announcement to keep the guild informed.'

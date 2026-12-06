@@ -508,7 +508,7 @@ export function GuildCalendarPage({ isManagement, userId = '', isDisabled = fals
         }}
         onDragEnd={handleDragEnd}
       >
-      <div className="flex h-full min-h-0 overflow-hidden">
+      <div className="workspace-panel mx-2 my-3 flex h-full min-h-0 overflow-hidden sm:mx-4 sm:my-5">
         {/* ── Left sidebar (unscheduled) — managers only ── */}
         {isManagement && (
           <aside className="hidden md:block w-52 shrink-0 border-r border-slate-700 bg-slate-900 flex flex-col p-3 gap-3 overflow-y-auto">
@@ -534,8 +534,9 @@ export function GuildCalendarPage({ isManagement, userId = '', isDisabled = fals
         {/* ── Main calendar area ── */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           {/* Header */}
-          <div className="flex items-center justify-between px-2 sm:px-4 py-2 sm:py-3 border-b border-slate-700 bg-slate-900 shrink-0 gap-1 sm:gap-2">
+          <div className="calendar-toolbar items-center border-b border-slate-700 bg-slate-900 px-2 py-2 sm:px-4 sm:py-3">
             <button
+              aria-label="Previous month"
               onClick={() => setCurrentMonth((m) => subMonths(m, 1))}
               className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded hover:bg-slate-700 text-slate-300 transition-colors touch-manipulation"
             >◀</button>
@@ -543,6 +544,7 @@ export function GuildCalendarPage({ isManagement, userId = '', isDisabled = fals
             {/* Month + year pickers */}
             <div className="flex items-center gap-1 sm:gap-2 min-w-0">
               <select
+                aria-label="Month"
                 value={selectedMonthIdx}
                 onChange={(e) => jumpToYearMonth(selectedYear, Number(e.target.value))}
                 className="bg-slate-800 border border-slate-600 rounded px-1.5 sm:px-2 py-1 text-xs sm:text-sm text-white focus:outline-none cursor-pointer max-w-[90px] sm:max-w-none"
@@ -550,6 +552,7 @@ export function GuildCalendarPage({ isManagement, userId = '', isDisabled = fals
                 {MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}
               </select>
               <select
+                aria-label="Year"
                 value={selectedYear}
                 onChange={(e) => jumpToYearMonth(Number(e.target.value), selectedMonthIdx)}
                 className="bg-slate-800 border border-slate-600 rounded px-1.5 sm:px-2 py-1 text-xs sm:text-sm text-white focus:outline-none cursor-pointer"
@@ -570,6 +573,7 @@ export function GuildCalendarPage({ isManagement, userId = '', isDisabled = fals
                 >+ Event</button>
               )}
               <button
+                aria-label="Next month"
                 onClick={() => setCurrentMonth((m) => addMonths(m, 1))}
                 className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded hover:bg-slate-700 text-slate-300 transition-colors touch-manipulation"
               >▶</button>

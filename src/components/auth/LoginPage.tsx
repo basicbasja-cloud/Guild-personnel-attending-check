@@ -1,3 +1,5 @@
+import { GenesisMark } from '../ui/GenesisMark';
+
 interface LoginPageProps {
   onLogin: () => void;
   onGoogleLogin?: () => void;
@@ -20,10 +22,9 @@ export function LoginPage({ onLogin, onGoogleLogin, showGoogleLogin = false, err
       <div className="login-layout">
         {/* Logo / Title */}
         <div className="login-brand">
-          <div className="login-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-              <path d="m12 3 7 3v5c0 4.5-2.6 7.7-7 10-4.4-2.3-7-5.5-7-10V6l7-3ZM9 12l2 2 4-5" />
-            </svg>
+          <div className="login-lockup">
+            <GenesisMark size={56} />
+            <span className="genesis-wordmark">Genesis</span>
           </div>
           <h1>Guild War Manager</h1>
           <p>War attendance, party assignments, and league strategy for your guild.</p>

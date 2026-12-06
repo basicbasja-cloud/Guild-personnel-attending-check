@@ -56,8 +56,8 @@ export function WeeklyTrendChart({ weeks, rows, onBarClick, startAtLatest = fals
   }, [startAtLatest, weeklyData.length, hasData]);
 
   return (
-    <div className="min-w-0 bg-slate-900 rounded-xl border border-slate-700 p-4">
-      <h3 id={titleId} className="text-white font-semibold text-sm mb-4">Weekly Attendance Trend</h3>
+    <div className="workspace-panel min-w-0 p-4">
+      <h3 id={titleId} className="workspace-section-title mb-4">Weekly Attendance Trend</h3>
       {!hasData ? (
         <p className="text-slate-500 text-sm py-8 text-center">No attendance data for the last {weeks.length} weeks.</p>
       ) : (

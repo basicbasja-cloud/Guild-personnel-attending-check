@@ -132,6 +132,31 @@ begin
 end;
 $$;
 
+-- Inserts stay under the table RLS policies. The trigger serializes plan
+-- creation with deletes and assigns the next order within the same write.
+create or replace function league_internal.next_plan_order()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.sort_order is null then
+    select coalesce(max(sort_order), -1) + 1 into new.sort_order
+    from public.league_plans where season_id = new.season_id;
+  end if;
+  return new;
+end;
+$$;
+
+revoke execute on function league_internal.next_plan_order() from public, anon, authenticated;
+drop trigger if exists league_plans_lock_insert on public.league_plans;
+create trigger league_plans_lock_insert before insert on public.league_plans
+for each statement execute function league_internal.lock_structure();
+drop trigger if exists league_plans_next_order on public.league_plans;
+create trigger league_plans_next_order before insert on public.league_plans
+for each row execute function league_internal.next_plan_order();
+
 revoke execute on function public.create_league_season_with_plan(text) from public, anon;
 revoke execute on function public.delete_league_item(text, uuid) from public, anon;
 grant execute on function public.create_league_season_with_plan(text) to authenticated;

@@ -13,6 +13,7 @@ import { preloadWarSetup, useWarSetup } from './hooks/useWarSetup';
 import { useGuildEvents } from './hooks/useGuildEvents';
 import { useTrainingNotification } from './hooks/useTrainingNotification';
 import { FloatingNotification } from './components/ui/FloatingNotification';
+import { GenesisMark } from './components/ui/GenesisMark';
 import { ClassCatalogProvider } from './contexts/ClassCatalogContext';
 import { supabaseConfigError } from './lib/supabase';
 
@@ -67,7 +68,6 @@ function AppContent() {
     if (id === 'roster' || id === 'management' || id === 'dashboard' || id === 'kpi' || id === 'response-log') {
       void preloadProfiles();
     }
-    if (id === 'management') void preloadWarSetup();
     if (id === 'response-log') {
       void import('./hooks/useAttendanceResponseLog').then(({ preloadResponseLog }) => preloadResponseLog()).catch(() => {});
     }
@@ -97,12 +97,12 @@ function AppContent() {
   const [myProfileOpen, setMyProfileOpen] = useState(false);
 
   // ── Training notification ──────────────────────────────────────────
-  const { notification: trainingNotif, dismissed: trainingNotifDismissed, dismiss: dismissTrainingNotif } =
-    useTrainingNotification(auth.profile?.id ?? '');
+  const { notification: trainingNotif, dismissed: trainingNotifDismissed, dismiss: dismissTrainingNotif, badgeCount } =
+    useTrainingNotification(auth.profile?.access_granted ? auth.profile.id : '');
 
   // ── Guild events (for training badge on calendar tab) ──────────────
   const calendar = useGuildEvents(
-    auth.profile?.access_granted === true && auth.session !== null
+    tab === 'calendar' && auth.profile?.access_granted === true && auth.session !== null
   );
   const { events: guildEvents } = calendar;
 
@@ -125,8 +125,10 @@ function AppContent() {
   }, [announcementIds]);
 
   const trainingBadgeCount = useMemo(
-    () => guildEvents.filter((e) => e.event_type === 'training' && Date.now() - new Date(e.created_at).getTime() < 86400000).length,
-    [guildEvents]
+    () => tab === 'calendar' && !calendar.loading
+      ? guildEvents.filter((e) => e.event_type === 'training' && Date.now() - new Date(e.created_at).getTime() < 86400000).length
+      : badgeCount,
+    [guildEvents, badgeCount, calendar.loading, tab]
   );
 
   // Flat list of all parties with full member data (for League Board).
@@ -167,10 +169,7 @@ function AppContent() {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
         <div className="text-center max-w-xs">
-          {/* Icon */}
-          <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-indigo-600 mb-6 shadow-lg shadow-indigo-900/50">
-            <span className="text-4xl">⚔️</span>
-          </div>
+          <GenesisMark size={64} alt="Genesis" className="mx-auto mb-6" />
 
           <h1 className="text-2xl font-bold text-white mb-1">Guild War Manager</h1>
           <p className="text-slate-400 text-sm mb-8">Attendance check &amp; party organizer</p>

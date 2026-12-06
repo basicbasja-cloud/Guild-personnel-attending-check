@@ -22,13 +22,13 @@ export function GroupBoard({ groupData, onRemoveMember, maybeUserIds, canEdit, p
   const totalMembers = parties.reduce((sum, p) => sum + p.members.length, 0);
 
   return (
-    <div className="bg-slate-900 rounded-2xl border border-slate-700 overflow-hidden">
-      <div className="px-4 py-3 bg-slate-800 border-b border-slate-700 flex items-center justify-between">
+    <div className="workspace-panel overflow-hidden">
+      <div className="war-group-heading flex items-center justify-between border-b px-4 py-3">
         <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg bg-indigo-700 flex items-center justify-center text-white text-xs font-bold">
+          <div className="war-group-seal grid size-7 place-items-center rounded border text-xs font-bold" aria-hidden="true">
             {group.group_number}
           </div>
-          <h3 className="text-white font-bold">{group.name}</h3>
+          <h3 className="workspace-section-title">{group.name}</h3>
         </div>
         <div className="flex items-center gap-2">
           <div

@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import type { Profile } from '../../types';
 import { useSyncStatus } from '../../hooks/useSyncStatus';
 import { supabase } from '../../lib/supabase';
+import { GenesisMark } from '../ui/GenesisMark';
 
 interface HeaderProps {
   pageTitle: string;
@@ -121,14 +122,14 @@ export function Header({ pageTitle, profile, onSignOut, onLogoColorChange, onPro
       <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
         <div ref={pickerRef} className="relative">
           <button
+            type="button"
             onClick={() => setShowPicker((p) => !p)}
             className="workspace-mark"
             style={{ color: logoColor }}
-            title="Change logo color"
+            aria-expanded={showPicker}
+            title="Customize Genesis logo color"
           >
-            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m12 3 7 3v5c0 4.5-2.6 7.7-7 10-4.4-2.3-7-5.5-7-10V6l7-3ZM9 12l2 2 4-5" />
-            </svg>
+            <GenesisMark size={26} />
           </button>
           {showPicker && (
             <div className="absolute top-10 left-0 z-50 bg-slate-800 border border-slate-600 rounded-xl p-2 flex gap-1.5 shadow-2xl">

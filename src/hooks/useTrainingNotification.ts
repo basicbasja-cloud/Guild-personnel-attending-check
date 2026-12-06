@@ -1,8 +1,25 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import type { GuildEvent } from '../types';
+import { withDbTiming } from '../lib/dbTiming';
+import { shareRead } from '../lib/shareRead';
 
 const TRAINING_NOTIF_KEY = 'gwm_training_notif_dismissed';
+const badgeReads = new Map<string, Promise<number>>();
+const oneDayMs = 24 * 60 * 60 * 1000;
+
+function readTrainingBadge() {
+  return shareRead(badgeReads, 'recent', async () => {
+    const { count, error } = await withDbTiming('GET', 'guild_events.trainingBadge', (signal) =>
+      supabase.from('guild_events').select('id', { count: 'exact', head: true })
+        .eq('event_type', 'training')
+        .gte('created_at', new Date(Date.now() - oneDayMs).toISOString())
+        .abortSignal(signal)
+    );
+    if (error) throw error;
+    return count ?? 0;
+  });
+}
 
 interface TrainingNotification {
   event: GuildEvent;
@@ -16,6 +33,7 @@ interface TrainingNotification {
 export function useTrainingNotification(currentUserId: string) {
   const [notification, setNotification] = useState<TrainingNotification | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  const [badgeCount, setBadgeCount] = useState(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Clear notification after 10 seconds
@@ -36,6 +54,11 @@ export function useTrainingNotification(currentUserId: string) {
   useEffect(() => {
     // Only subscribe if user is authenticated
     if (!currentUserId) return;
+    let live = true;
+    const refreshBadge = () => {
+      void readTrainingBadge().then((count) => { if (live) setBadgeCount(count); }).catch(() => {});
+    };
+    refreshBadge();
 
     const channel = supabase
       .channel('training-events-notif')
@@ -49,6 +72,7 @@ export function useTrainingNotification(currentUserId: string) {
         },
         (payload) => {
           const event = payload.new as GuildEvent;
+          refreshBadge();
           // Don't notify about own events
           if (event.created_by === currentUserId) return;
 
@@ -69,12 +93,13 @@ export function useTrainingNotification(currentUserId: string) {
       .subscribe();
 
     return () => {
+      live = false;
       if (timerRef.current) clearTimeout(timerRef.current);
       channel.unsubscribe().finally(() => supabase.removeChannel(channel));
     };
   }, [currentUserId, clearNotif]);
 
-  return { notification, dismissed, dismiss };
+  return { notification, dismissed, dismiss, badgeCount };
 }
 
 /**

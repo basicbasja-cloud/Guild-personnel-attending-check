@@ -1,3 +1,4 @@
+import { WeekControls } from '../ui/WeekControls';
 import { useState, useMemo } from 'react';
 import { format, addWeeks } from 'date-fns';
 import { useAttendance } from '../../hooks/useAttendance';
@@ -21,7 +22,7 @@ export function AttendancePage({ profile, onUpdateProfile }: AttendancePageProps
   const { classCatalog, getClassColor } = useClassCatalog();
   const [weekOffset, setWeekOffset] = useState(0);
   const targetWeek = weekOffset === 0 ? undefined : addWeeks(new Date(), weekOffset);
-  const { attendance, weekAttendances, weekStartStr, submitting, error, setStatus, currentWeekStart } = useAttendance(
+  const { attendance, weekAttendances, weekStartStr, loading, submitting, error, setStatus, currentWeekStart } = useAttendance(
     profile.id,
     targetWeek
   );
@@ -68,36 +69,19 @@ export function AttendancePage({ profile, onUpdateProfile }: AttendancePageProps
 
   return (
     <div className="attendance-layout mx-auto max-w-6xl p-3 sm:p-6">
-      {/* Week selector */}
-      <div className="attendance-week workspace-panel flex items-center justify-between gap-2 p-2">
-        <button
-          type="button"
-          aria-label="Previous week"
-          onClick={() => setWeekOffset((w) => w - 1)}
-          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors touch-manipulation"
-        >
-          ‹
-        </button>
-        <div className="text-center min-w-0 flex-1">
-          <p className="text-white font-semibold text-sm sm:text-base">{weekLabel}</p>
-          {weekOffset === 0 && (
-            <span className="text-xs text-indigo-400 font-medium">Current Week</span>
-          )}
+      <section className="attendance-response workspace-panel" aria-labelledby="attendance-heading">
+        <div className="attendance-crest">
+          <h2 id="attendance-heading">Guild War Attendance</h2>
+          <WeekControls
+            label={weekLabel}
+            isCurrent={weekOffset === 0}
+            className="attendance-week"
+            disabled={submitting}
+            onChange={(delta) => setWeekOffset((week) => week + delta)}
+          />
         </div>
-        <button
-          type="button"
-          aria-label="Next week"
-          onClick={() => setWeekOffset((w) => w + 1)}
-          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors touch-manipulation"
-        >
-          ›
-        </button>
-      </div>
-
-      {/* Attendance card */}
-      <div className="attendance-response workspace-panel p-4 sm:p-6">
-        <h2 className="text-white font-bold text-xl sm:text-2xl mb-1">Guild War Attendance</h2>
-        <p className="text-slate-400 text-sm mb-5">Will you participate in this week's guild war?</p>
+        <div className="p-4 sm:p-5">
+        <p className="mb-3 text-sm text-slate-400">Will you join this week’s war?</p>
 
         {isDisabledMember && (
           <div className="bg-amber-900/30 border border-amber-700 rounded-lg p-3 mb-4 text-amber-200 text-sm">
@@ -123,11 +107,13 @@ export function AttendancePage({ profile, onUpdateProfile }: AttendancePageProps
                   aria-pressed={selected}
                   disabled={submitting || isDisabledMember}
                   data-status={status}
-                  className="attendance-choice flex min-h-20 flex-col items-center justify-center gap-2 rounded-xl px-1.5 py-3 touch-manipulation disabled:opacity-50 disabled:cursor-not-allowed sm:min-h-24"
+                  className="attendance-choice flex min-h-20 flex-col items-center justify-center gap-2 px-1.5 py-3 touch-manipulation disabled:cursor-not-allowed sm:min-h-24"
                 >
-                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d={STATUS_PATHS[status]} />
-                  </svg>
+                  <span className="attendance-choice-seal" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d={STATUS_PATHS[status]} />
+                    </svg>
+                  </span>
                   <span className="font-semibold text-xs sm:text-sm leading-tight text-center">
                     {cfg.label}
                   </span>
@@ -137,26 +123,24 @@ export function AttendancePage({ profile, onUpdateProfile }: AttendancePageProps
           )}
         </div>
 
-        {attendance && (
-          <div className="mt-4 text-center">
-            <span className="text-slate-400 text-sm">
-              Your status:{' '}
-              <span className={`font-semibold ${STATUS_CONFIG[attendance.status].text}`}>
-                {STATUS_CONFIG[attendance.status].emoji} {STATUS_CONFIG[attendance.status].label}
-              </span>
-            </span>
-          </div>
-        )}
-      </div>
+        <p className="attendance-status" role="status">
+          {submitting ? 'Saving your response…' : attendance ? (
+            <>
+              Your status: <strong className={STATUS_CONFIG[attendance.status].text}>{STATUS_CONFIG[attendance.status].label}</strong>
+            </>
+          ) : loading ? 'Checking your response…' : 'No response recorded'}
+        </p>
+        </div>
+      </section>
 
       {/* Profile card */}
-      <div className="attendance-character workspace-panel p-4 sm:p-6">
+      <div className="attendance-character workspace-panel p-4 sm:p-5">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-white font-bold text-lg">Character Info</h2>
+          <h2 className="workspace-section-title">Character Info</h2>
           {!editingProfile && (
             <button
               onClick={() => setEditingProfile(true)}
-              className="text-indigo-400 hover:text-indigo-300 text-sm font-medium"
+              className="workspace-button"
             >
               Edit
             </button>

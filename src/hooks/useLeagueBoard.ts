@@ -316,34 +316,20 @@ export function useLeagueBoard(active = true): UseLeagueBoardReturn {
 
   const createSeason = useCallback(async (name: string): Promise<LeagueSeason> => {
     const { data, error } = await supabase.rpc('create_league_season_with_plan', { season_name: name });
-    let season: LeagueSeason;
-    let plan: LeaguePlan | null = null;
-    if (error?.code === 'PGRST202') {
-      // Preserve season creation on projects still using the original schema.
-      const legacy = await supabase.from('league_seasons').insert({ name }).select().single();
-      if (legacy.error) throw legacy.error;
-      season = legacy.data as LeagueSeason;
-    } else {
-      if (error) throw error;
-      ({ season, plan } = data as { season: LeagueSeason; plan: LeaguePlan });
-    }
-    if (metaMemCache) saveLeagueMeta([season, ...metaMemCache.seasons], plan ? [...metaMemCache.plans, plan] : metaMemCache.plans);
+    if (error?.code === 'PGRST202') throw new Error('Season creation requires the League Board database update.');
+    if (error) throw error;
+    const { season, plan } = data as { season: LeagueSeason; plan: LeaguePlan };
+    if (metaMemCache) saveLeagueMeta([season, ...metaMemCache.seasons], [...metaMemCache.plans, plan]);
     setState((s) => ({
-      ...s, seasons: [season, ...s.seasons], plans: plan ? [...s.plans, plan] : s.plans, activePlanId: plan?.id ?? null,
+      ...s, seasons: [season, ...s.seasons], plans: [...s.plans, plan], activePlanId: plan.id,
       assignments: [], arrows: [], drawings: [], historicParties: [],
     }));
     return season;
   }, []);
 
   const createPlan = useCallback(async (seasonId: string, name: string): Promise<LeaguePlan> => {
-    const { data: last, error: readError } = await supabase
-      .from('league_plans').select('sort_order').eq('season_id', seasonId)
-      .order('sort_order', { ascending: false }).limit(1).maybeSingle();
-    if (readError) throw readError;
-    const nextOrder = ((last as { sort_order: number } | null)?.sort_order ?? -1) + 1;
-
     const { data, error } = await supabase
-      .from('league_plans').insert({ season_id: seasonId, name, sort_order: nextOrder })
+      .from('league_plans').insert({ season_id: seasonId, name, sort_order: null })
       .select().single();
     if (error) throw error;
     const plan = data as LeaguePlan;

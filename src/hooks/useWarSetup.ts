@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { formatISO } from 'date-fns';
 import { supabase } from '../lib/supabase';
 import { withDbTiming } from '../lib/dbTiming';
@@ -24,6 +24,20 @@ export interface PartyWithMembers {
   party: WarParty;
   members: WarPartyMember[];
 }
+
+export interface WarSlot {
+  party_id: string | null;
+  position: number;
+}
+
+export interface WarSlotChange extends WarSlot {
+  expected_user_ids: string[];
+  next_user_id: string | null;
+}
+
+export type WarSlotEditResult =
+  | { status: 'saved' }
+  | ({ status: 'conflict'; user_ids: string[] } & WarSlot);
 
 // ── LocalStorage cache ──────────────────────────────────────────────────────
 const CACHE_PREFIX = 'gwm_war_v1_';
@@ -177,12 +191,22 @@ async function loadSetupData(
   eventType: EventType = 'war',
   eventId?: string
 ): Promise<WarSetupData | null> {
-  const { data: setupData } = await withReadRetry(async () => {
+  type SetupRow = WarSetup & {
+    war_groups: (WarGroup & { war_parties: WarParty[] })[];
+    war_party_members: WarPartyMember[];
+  };
+  const setupRow = await withReadRetry(async () => {
     const result = await withDbTiming(
       'GET',
-      eventType === 'training' ? `war_setups.byEvent event=${eventId}` : `war_setups.byWeek week=${weekStartStr}`,
+      eventType === 'training' ? `war.board event=${eventId}` : `war.board week=${weekStartStr}`,
       (signal) => {
-        let query = supabase.from('war_setups').select('*');
+        let query = supabase.from('war_setups').select(`
+          id,week_start,type,event_id,created_by,created_at,updated_at,
+          war_groups(id,war_setup_id,group_number,name,created_at,
+            war_parties(id,group_id,party_number,icon,created_at)),
+          war_party_members(id,war_setup_id,party_id,user_id,position,is_substitute,created_at,
+            profile:profiles(id,username,avatar_url,character_name,character_class,main_skill_name,main_skill_level,sub_skill_name,sub_skill_level,is_disabled))
+        `);
         if (eventType === 'training' && eventId) {
           query = query.eq('event_id', eventId).eq('type', 'training');
         } else {
@@ -193,54 +217,15 @@ async function loadSetupData(
       WAR_READ_TIMEOUT_MS
     );
     if (result.error) throw new Error(`Failed to load war setup: ${result.error.message}`);
-    return result;
+    return result.data as unknown as SetupRow | null;
   });
+  if (!setupRow) return null;
 
-  if (!setupData) return null;
-  const setup = setupData as WarSetup;
-
-  // Load slot definitions with their groups while member assignments load separately.
-  const [groupsResult, membersResult] = await Promise.all([
-    withReadRetry(async () => {
-      const result = await withDbTiming(
-        'GET',
-        `war_groups.bySetup setup=${setup.id}`,
-        (signal) =>
-          supabase
-            .from('war_groups')
-            .select('*, war_parties(*)')
-            .eq('war_setup_id', setup.id)
-            .order('group_number')
-            .order('party_number', { referencedTable: 'war_parties' })
-            .abortSignal(signal),
-        WAR_READ_TIMEOUT_MS
-      );
-      if (result.error) throw new Error(`Failed to load war groups: ${result.error.message}`);
-      return result;
-    }),
-    withReadRetry(async () => {
-      const result = await withDbTiming(
-        'GET',
-        `war_party_members.bySetup setup=${setup.id}`,
-        (signal) =>
-          supabase
-            .from('war_party_members')
-            .select('*, profile:profiles(*)')
-            .eq('war_setup_id', setup.id)
-            .order('position')
-            .abortSignal(signal),
-        WAR_READ_TIMEOUT_MS
-      );
-      if (result.error) throw new Error(`Failed to load party members: ${result.error.message}`);
-      return result;
-    }),
-  ]);
-
-  const groupRows = (groupsResult.data ?? []) as (WarGroup & { war_parties: WarParty[] })[];
+  const { war_groups: groupRows, war_party_members: memberRows, ...setup } = setupRow;
   const groups = groupRows.map(({ id, war_setup_id, group_number, name, created_at }) => ({
     id, war_setup_id, group_number, name, created_at,
-  }));
-  const members = ((membersResult.data ?? []) as WarPartyMember[]).filter((m) => !!m.profile);
+  })).sort((left, right) => left.group_number - right.group_number);
+  const members = memberRows.sort((left, right) => left.position - right.position);
 
   let parties = groupRows.flatMap((group) => group.war_parties);
   if (groups.length > 0) {
@@ -293,15 +278,26 @@ async function loadSetupData(
       }
     }
   }
-  const substitutes = members.filter((m) => m.is_substitute);
+  const substitutes: WarPartyMember[] = [];
+  const membersByParty = new Map<string, WarPartyMember[]>();
+  for (const member of members) {
+    if (member.is_substitute) substitutes.push(member);
+    else if (member.party_id) {
+      const partyMembers = membersByParty.get(member.party_id) ?? [];
+      partyMembers.push(member);
+      membersByParty.set(member.party_id, partyMembers);
+    }
+  }
 
   const groupsWithParties: GroupWithParties[] = groups.map((group) => {
-    const groupParties = parties.filter((p) => p.group_id === group.id);
+    const groupParties = parties
+      .filter((party) => party.group_id === group.id)
+      .sort((left, right) => left.party_number - right.party_number);
     return {
       group,
       parties: groupParties.map((party) => ({
         party,
-        members: members.filter((m) => m.party_id === party.id && !m.is_substitute),
+        members: membersByParty.get(party.id) ?? [],
       })),
     };
   });
@@ -353,7 +349,8 @@ export function useWarSetup(
   weekStart?: Date,
   eventType?: EventType,
   eventId?: string,
-  enabled = true
+  enabled = true,
+  requireFresh = false
 ) {
   const currentWeekStart = getUpcomingSaturday(weekStart ?? new Date());
   const weekStartStr = formatISO(currentWeekStart, { representation: 'date' });
@@ -362,28 +359,38 @@ export function useWarSetup(
 
   // Seed state from localStorage cache so UI is instantly populated
   const [storedData, setData] = useState<WarSetupData | null>(() => {
-    const cached = readCache(weekStartStr, setupType, eventId);
+    const cached = enabled && !requireFresh ? readCache(weekStartStr, setupType, eventId) : null;
     return cached?.data ?? null;
   });
   const matchesSelection = isTraining && eventId
     ? storedData?.setup.event_id === eventId
     : storedData?.setup.week_start === weekStartStr;
-  const data = matchesSelection ? storedData : null;
-  const [loading, setLoading] = useState(() => enabled && !data);
+  const selection = cacheKey(weekStartStr, setupType, eventId);
+  const [checkedSelection, setCheckedSelection] = useState<string | null>(null);
+  const currentSelection = useRef(selection);
+  useEffect(() => { currentSelection.current = selection; }, [selection]);
+  const [refreshing, setLoading] = useState(() => enabled && !storedData);
   const [error, setError] = useState<string | null>(null);
+  const editRevision = useRef(0);
+  const waitingForFresh = requireFresh && (checkedSelection !== selection || refreshing);
+  const data = matchesSelection && !waitingForFresh && (!requireFresh || !error) ? storedData : null;
+  const loading = enabled && (refreshing || (requireFresh && checkedSelection !== selection));
 
   const fetchSetup = useCallback(async () => {
     setError(null);
     setLoading(true);
     try {
       const result = await loadSetupDataShared(weekStartStr, setupType, eventId);
-      setData(result);
+      if (currentSelection.current === selection) setData(result);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unknown error');
+      if (currentSelection.current === selection) setError(e instanceof Error ? e.message : 'Unknown error');
     } finally {
-      setLoading(false);
+      if (currentSelection.current === selection) {
+        setCheckedSelection(selection);
+        setLoading(false);
+      }
     }
-  }, [weekStartStr, setupType, eventId]);
+  }, [weekStartStr, setupType, eventId, selection]);
 
   // Initial load: serve cache instantly, then refresh in background
   useEffect(() => {
@@ -392,7 +399,9 @@ export function useWarSetup(
       return;
     }
     let cancelled = false;
-    const cached = readCache(weekStartStr, setupType, eventId);
+    setError(null);
+    setCheckedSelection(null);
+    const cached = requireFresh ? null : readCache(weekStartStr, setupType, eventId);
     if (cached?.data) {
       setData(cached.data);
       if (Date.now() - cached.at < CACHE_TTL_MS) {
@@ -404,22 +413,31 @@ export function useWarSetup(
       setLoading(true);
     }
     loadSetupDataShared(weekStartStr, setupType, eventId)
-      .then((result) => { if (!cancelled) { setData(result); setLoading(false); } })
+      .then((result) => { if (!cancelled) setData(result); })
       .catch((e) => {
         if (!cancelled) {
+          if (requireFresh) {
+            setError(e instanceof Error ? e.message : 'Unknown error');
+            return;
+          }
           // Keep stale cache visible; only surface the error when there is no
           // cached board to fall back on.
           setData((prev) => {
             if (!prev) setError(e instanceof Error ? e.message : 'Unknown error');
             return prev;
           });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setCheckedSelection(selection);
           setLoading(false);
         }
       });
     return () => { cancelled = true; };
-  }, [enabled, weekStartStr, setupType, eventId]);
+  }, [enabled, weekStartStr, setupType, eventId, requireFresh, selection]);
 
-  // Realtime subscription — watch war_party_members for this setup.
+  // Members cover legacy writes. The setup update also covers RPC removals.
   useEffect(() => {
     if (!enabled || !data?.setup.id) return;
     const setupId = data.setup.id;
@@ -441,9 +459,10 @@ export function useWarSetup(
     async function handleChange() {
       refreshInFlight = true;
       pendingRefresh = false;
+      const revision = editRevision.current;
       try {
         const result = await loadSetupDataShared(weekStartStr, setupType, eventId);
-        if (syncEngine.hasPendingWrites()) pendingRefresh = true;
+        if (syncEngine.hasPendingWrites() || revision !== editRevision.current) pendingRefresh = true;
         else if (!disposed) setData(result);
       } catch (e) {
         // Keep the current board; a later event or manual refresh retries.
@@ -455,12 +474,14 @@ export function useWarSetup(
     }
 
     const unsubscribePending = syncEngine.onPending(scheduleRefresh);
+    const onBoardChange = () => {
+      pendingRefresh = true;
+      scheduleRefresh();
+    };
     const channel = supabase
       .channel(`war-${setupId}-${Date.now()}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'war_party_members', filter: `war_setup_id=eq.${setupId}` }, () => {
-        pendingRefresh = true;
-        scheduleRefresh();
-      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'war_setups', filter: `id=eq.${setupId}` }, onBoardChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'war_party_members', filter: `war_setup_id=eq.${setupId}` }, onBoardChange)
       .subscribe((status) => { if (!disposed) syncEngine.setLive(status === 'SUBSCRIBED'); });
 
     return () => {
@@ -471,6 +492,36 @@ export function useWarSetup(
       channel.unsubscribe().finally(() => supabase.removeChannel(channel));
     };
   }, [enabled, data?.setup.id, weekStartStr, setupType, eventId]);
+
+  const editSlots = async (
+    setupId: string,
+    changes: WarSlotChange[],
+    profiles: ReadonlyMap<string, Profile>
+  ): Promise<WarSlotEditResult> => {
+    const { data: result, error: editError } = await withDbTiming('POST', 'war.editSlots', (signal) =>
+      supabase.rpc('edit_war_slots', { board_id: setupId, changes }).abortSignal(signal)
+    );
+    if (editError) throw new Error(editError.message);
+    const reply = result as WarSlotEditResult;
+    if (reply.status !== 'saved') return reply;
+
+    editRevision.current += 1;
+    setData((previous) => {
+      if (previous?.setup.id !== setupId) return previous;
+      let next = previous;
+      for (const change of changes) {
+        for (const userId of change.expected_user_ids) next = removeUserFromData(next, userId);
+      }
+      for (const change of changes) {
+        const profile = change.next_user_id ? profiles.get(change.next_user_id) : undefined;
+        if (profile) {
+          next = placeUserInData(next, profile.id, change.party_id, change.position, !change.party_id, profile);
+        }
+      }
+      return next;
+    });
+    return reply;
+  };
 
   const createDefaultGroups = async (setupId: string) => {
     const FIXED_GROUPS = [
@@ -770,6 +821,7 @@ export function useWarSetup(
     createSetup,
     addGroup,
     deleteGroup,
+    editSlots,
     assignMember,
     removeMember,
     swapMembers,

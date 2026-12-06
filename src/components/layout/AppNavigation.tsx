@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { GenesisMark } from '../ui/GenesisMark';
 
 const icons = {
   attendance: 'M8 4H5v16h14V4h-3M8 3h8v4H8zM8 13l2 2 5-5',
@@ -62,7 +63,13 @@ export function AppNavigation({ items, active, onNavigate }: {
   return (
     <>
       <nav aria-label="Guild navigation" className="workspace-nav">
-        <p className="workspace-nav-title">Guild War Manager</p>
+        <div className="workspace-nav-brand">
+          <GenesisMark size={34} />
+          <div>
+            <p className="genesis-wordmark">Genesis</p>
+            <p className="workspace-nav-subtitle">Guild War Manager</p>
+          </div>
+        </div>
         <div className="workspace-nav-group">{primary.map((item) => tabButton(item))}</div>
         <div className="workspace-nav-group workspace-nav-group--secondary">{secondary.map((item) => tabButton(item))}</div>
       </nav>

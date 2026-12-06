@@ -289,7 +289,7 @@ export function AdminModePage({ userId }: AdminModePageProps) {
           onSubmit={(event) => { event.preventDefault(); void handleUnlock(); }}
         >
           <div>
-            <h2 className="text-xl font-bold text-white">Unlock admin tools</h2>
+            <h2 className="workspace-section-title">Unlock admin tools</h2>
             <p className="mt-2 text-sm text-slate-400">Enter the six-digit PIN to manage members, classes and access keys.</p>
           </div>
           <label className="flex flex-col gap-2 text-sm font-semibold text-slate-300">
@@ -317,9 +317,9 @@ export function AdminModePage({ userId }: AdminModePageProps) {
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4 p-3 sm:p-6">
-      <div className="admin-navigation workspace-panel flex flex-wrap items-center justify-between gap-2 p-2">
-        <div role="group" aria-label="Admin section" className="flex flex-wrap gap-1">
+    <div className="admin-layout mx-auto max-w-6xl p-3 sm:p-6">
+      <div className="admin-navigation workspace-panel p-2">
+        <div role="group" aria-label="Admin section" className="admin-section-options">
           {ADMIN_SECTIONS.map(({ id, label }) => (
             <button key={id} type="button" onClick={() => { setSection(id); if (id === 'keys') setKeysViewed(true); }} aria-pressed={section === id}
               className={`workspace-button border-transparent ${section === id ? 'workspace-button--primary' : ''}`}>
@@ -332,6 +332,7 @@ export function AdminModePage({ userId }: AdminModePageProps) {
         </button>
       </div>
 
+      <div className="min-w-0 space-y-4">
         {adminError && (
           <div role="alert" className="bg-red-900/40 border border-red-700 rounded-lg p-3 text-red-300 text-sm">
             {adminError}
@@ -342,7 +343,7 @@ export function AdminModePage({ userId }: AdminModePageProps) {
       <section className="workspace-panel p-3 sm:p-5" aria-labelledby="admin-members-heading">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-baseline gap-2">
-            <h2 id="admin-members-heading" className="text-lg font-bold text-white">Members</h2>
+            <h2 id="admin-members-heading" className="workspace-section-title">Members</h2>
             <span className="text-xs tabular-nums text-slate-400">{visibleProfiles.length} of {profiles.length}</span>
           </div>
           <button type="button" className="workspace-button" onClick={() => void loadProfiles()} disabled={adminLoading}>
@@ -584,6 +585,7 @@ export function AdminModePage({ userId }: AdminModePageProps) {
         )}
       </section>
       )}
+      </div>
     </div>
   );
 }

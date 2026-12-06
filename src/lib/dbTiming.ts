@@ -53,12 +53,13 @@ export async function withDbTiming<T>(
 
   try {
     const result = await Promise.race([run(controller.signal), timeoutPromise]);
+    const responseError = typeof result === 'object' && result !== null && 'error' in result && Boolean(result.error);
     recordTiming({
       at: new Date().toISOString(),
       method,
       label,
       durationMs: performance.now() - start,
-      ok: true,
+      ok: !responseError,
     });
     return result;
   } catch (error) {

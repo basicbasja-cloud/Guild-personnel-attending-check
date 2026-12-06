@@ -46,7 +46,10 @@ function fetchBoard(weekStart: string): Promise<KpiBoardRow[]> {
       supabase.rpc('get_kpi_public_board', { target_week_start: weekStart }).abortSignal(signal)
     );
     if (error) throw error;
-    const rows = (data as KpiBoardRow[]) ?? [];
+    if (data !== null && !Array.isArray(data)) {
+      throw new Error('KPI data could not be loaded. Please try again.');
+    }
+    const rows = (data as KpiBoardRow[] | null) ?? [];
     if (pendingReads.get(key) === request) {
       memCache.set(key, { at: Date.now(), rows });
       writeLocalCache(key, rows);

@@ -9,7 +9,7 @@ const WEEK_ATTENDANCE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const REALTIME_BATCH_MS = 120;
 const WEEK_ATTENDANCE_STORAGE_PREFIX = 'gwm_att_v1_';
 // Bump when the cached row shape changes so older/partial entries are dropped.
-const WEEK_ATTENDANCE_CACHE_VERSION = 2;
+const WEEK_ATTENDANCE_CACHE_VERSION = 3;
 
 interface WeekAttendanceCacheEntry {
   v: number;
@@ -39,7 +39,7 @@ async function fetchWeekRows(weekStartStr: string): Promise<Attendance[]> {
           .from('attendance')
           .select(`
             id,user_id,week_start,status,created_at,updated_at,set_by,
-            profile:user_id(id,discord_id,username,avatar_url,character_name,character_class,main_skill_name,main_skill_level,sub_skill_name,sub_skill_level,is_management,is_admin,created_at),
+            profile:user_id(id,username,avatar_url,character_name,character_class,main_skill_name,main_skill_level,sub_skill_name,sub_skill_level,is_disabled),
             set_by_profile:set_by(id,username)
           `)
           .eq('week_start', weekStartStr)

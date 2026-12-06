@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { supabase } from '../../lib/supabase';
+import { GenesisMark } from '../ui/GenesisMark';
 
 export function AccessKeyGatePage() {
   const [keyCode, setKeyCode] = useState('');
@@ -66,9 +67,7 @@ export function AccessKeyGatePage() {
       <div className="w-full max-w-md">
         {/* Logo / Title */}
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-indigo-600 mb-4 shadow-lg shadow-indigo-900/50">
-            <span className="text-4xl">⚔️</span>
-          </div>
+          <GenesisMark size={64} alt="Genesis" className="mx-auto mb-4" />
           <h1 className="text-3xl font-bold text-white mb-2">Guild War Manager</h1>
           <p className="text-slate-400">Authentication required</p>
         </div>

@@ -1,7 +1,7 @@
 /**
  * SyncEngine — central mutation queue + background tick + connection status.
  *
- * War member moves are applied optimistically to UI state immediately, then
+ * Training member moves are applied optimistically to UI state immediately, then
  * flushed to the database every TICK_MS milliseconds in a single batched
  * write. Coalescing by (setupId:userId) ensures only the final drag position
  * is written when a member is moved multiple times within one tick window.
@@ -206,7 +206,17 @@ export const syncEngine = new SyncEngineClass();
 // ── Offline draft queue (persist across tab close) ──────────────────────────
 // On page unload, snapshot any pending mutations to localStorage so they can
 // be replayed on the next session open.
-const DRAFT_QUEUE_KEY = 'war_draft_queue';
+// Old drafts have no expected slot occupancy. Keep them on disk and require
+// managers to re-enter War edits against the current board rather than replay.
+const DRAFT_QUEUE_KEY = 'training_draft_queue_v2';
+
+export function hasLegacyWarDraft(): boolean {
+  try {
+    return localStorage.getItem('war_draft_queue') !== null;
+  } catch {
+    return false;
+  }
+}
 
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => {

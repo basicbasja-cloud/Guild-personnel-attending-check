@@ -82,10 +82,9 @@ async function readAttendanceStats(latestWeek: string, cutoff: string | null): P
   }
 }
 
-function useAttendanceStats(allTime: boolean): {
+function useAttendanceStats(allTime: boolean, enabled: boolean): {
   rows: WeekRow[];
   weeks: string[];
-  totalWeeks: number;
   allTimeRows: WeekRow[];
   loading: boolean;
   error: string | null;
@@ -93,7 +92,6 @@ function useAttendanceStats(allTime: boolean): {
 } {
   const [rows, setRows] = useState<WeekRow[]>([]);
   const [allTimeRows, setAllTimeRows] = useState<WeekRow[]>([]);
-  const [totalWeeks, setTotalWeeks] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
@@ -103,7 +101,7 @@ function useAttendanceStats(allTime: boolean): {
   const rangeLoaded = allTime ? allTimeLoaded : recentLoaded;
 
   useEffect(() => {
-    if (rangeLoaded) return;
+    if (!enabled || rangeLoaded) return;
     let cancelled = false;
     queueMicrotask(() => {
       if (!cancelled) {
@@ -126,12 +124,6 @@ function useAttendanceStats(allTime: boolean): {
           setRecentLoaded(true);
         }
 
-        // totalWeeks: number of weeks from program start (2026-04-18) to current week
-        const first = new Date(PROGRAM_START_DATE + 'T00:00:00');
-        const now = getUpcomingSaturday(new Date());
-        const span = Math.max(1, Math.round((now.getTime() - first.getTime()) / MS_PER_WEEK) + 1);
-        setTotalWeeks(span);
-
         setLoading(false);
       }, () => {
         if (!cancelled) {
@@ -140,16 +132,16 @@ function useAttendanceStats(allTime: boolean): {
         }
       });
     return () => { cancelled = true; };
-  }, [weeks, allTime, rangeLoaded, retryCount]);
+  }, [weeks, allTime, rangeLoaded, retryCount, enabled]);
 
   return {
-    rows, weeks, totalWeeks, allTimeRows, loading: !rangeLoaded && loading,
+    rows, weeks, allTimeRows, loading: enabled && !rangeLoaded && loading,
     error: rangeLoaded ? null : error,
     retry: () => setRetryCount((count) => count + 1),
   };
 }
 
-function useTrainingStats(): {
+function useTrainingStats(enabled: boolean): {
   rows: WeekRow[];
   weeks: string[];
   loading: boolean;
@@ -158,11 +150,11 @@ function useTrainingStats(): {
   const [rows, setRows] = useState<WeekRow[]>([]);
   const [weeks, setWeeks] = useState<string[]>([]);
   const [eventCount, setEventCount] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
+    if (!enabled || loaded) return;
     let cancelled = false;
-    setLoading(true);
     // Get all training events with their dates
     supabase
       .from('guild_events')
@@ -178,7 +170,7 @@ function useTrainingStats(): {
         if (eventList.length === 0) {
           setRows([]);
           setWeeks([]);
-          setLoading(false);
+          setLoaded(true);
           return;
         }
 
@@ -201,7 +193,7 @@ function useTrainingStats(): {
               const monOffset = day === 0 ? -6 : 1 - day; // Monday
               const monday = new Date(d);
               monday.setDate(d.getDate() + monOffset);
-              const weekStr = monday.toISOString().slice(0, 10);
+              const weekStr = formatISO(monday, { representation: 'date' });
               eventWeekMap.set(ev.id, weekStr);
             }
 
@@ -219,13 +211,13 @@ function useTrainingStats(): {
                 status: r.status,
               }));
             setRows(mapped);
-            setLoading(false);
-          }, () => { if (!cancelled) setLoading(false); });
-      }, () => { if (!cancelled) setLoading(false); });
+            setLoaded(true);
+          }, () => { if (!cancelled) setLoaded(true); });
+      }, () => { if (!cancelled) setLoaded(true); });
     return () => { cancelled = true; };
-  }, []);
+  }, [enabled, loaded]);
 
-  return { rows, weeks, loading, eventCount };
+  return { rows, weeks, loading: enabled && !loaded, eventCount };
 }
 
 const MS_PER_WEEK = 7 * 24 * 60 * 60 * 1000;
@@ -234,15 +226,14 @@ function weeksBetween(firstDate: Date, secondDate: Date): number {
   return Math.max(1, Math.round((secondDate.getTime() - firstDate.getTime()) / MS_PER_WEEK) + 1);
 }
 
-function buildStats(profiles: Profile[], rows: { user_id: string; week_start: string; status: string }[]): PlayerStat[] {
-  const programStart = new Date(PROGRAM_START_DATE + 'T00:00:00');
+function buildStats(profiles: Profile[], rows: WeekRow[], firstWeek = PROGRAM_START_DATE): PlayerStat[] {
+  const programStart = new Date(firstWeek + 'T00:00:00');
   const now = getUpcomingSaturday(new Date());
 
   // Disabled members are excluded from all stats calculations.
   const activeProfiles = profiles.filter((p) => p.is_disabled !== true);
 
-  // Only count rows from program start date onwards
-  const eligibleRows = rows.filter((r) => r.week_start >= PROGRAM_START_DATE);
+  const eligibleRows = rows.filter((r) => r.week_start >= firstWeek);
 
   const firstWeekByUser = new Map<string, string>();
   const statusByUser = new Map<string, { join: number; maybe: number; not_join: number }>();
@@ -289,26 +280,27 @@ function buildStats(profiles: Profile[], rows: { user_id: string; week_start: st
 
 export function PlayerStatsDashboard() {
   const { profiles } = useAllProfiles();
-  const [tab, setTab] = useState<DashboardTab>('summary');
+  const [tab, setTab] = useState<DashboardTab>('war');
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('active_score');
   const [sortDesc, setSortDesc] = useState(true);
   const [selectedWeek, setSelectedWeek] = useState<string | null>(null);
   const [allTime, setAllTime] = useState(false);
 
-  const warStats = useAttendanceStats(allTime);
-  const trainingStats = useTrainingStats();
+  const warStats = useAttendanceStats(allTime, tab !== 'training');
+  const trainingStats = useTrainingStats(tab !== 'war');
 
   const warSourceRows = allTime ? warStats.allTimeRows : warStats.rows;
+  const firstWarWeek = allTime ? (warSourceRows[0]?.week_start ?? warStats.weeks[0]) : warStats.weeks.at(-1)!;
   const warStatList = useMemo(
-    () => buildStats(profiles, warSourceRows),
-    [profiles, warSourceRows]
+    () => buildStats(profiles, warSourceRows, firstWarWeek),
+    [profiles, warSourceRows, firstWarWeek]
   );
   const latestWeek = warStats.weeks[0];
   const allTimeWeeks = useMemo(() => {
-    // Generate continuous weeks from program start to now, newest first.
+    // Generate continuous weeks from the first stored response to the current week.
     // The WeeklyTrendChart reverses the array, which results in oldest-left → newest-right.
-    const first = new Date(PROGRAM_START_DATE + 'T00:00:00');
+    const first = new Date(firstWarWeek + 'T00:00:00');
     const last = new Date(latestWeek + 'T00:00:00');
     const weeks = new Set(warStats.allTimeRows.map((row) => row.week_start));
     let cur = new Date(last);
@@ -317,7 +309,7 @@ export function PlayerStatsDashboard() {
       cur = addWeeks(cur, -1);
     }
     return [...weeks].sort((firstWeek, secondWeek) => secondWeek.localeCompare(firstWeek));
-  }, [latestWeek, warStats.allTimeRows]);
+  }, [firstWarWeek, latestWeek, warStats.allTimeRows]);
   const trainingStatList = useMemo(
     () => buildStats(profiles, trainingStats.rows),
     [profiles, trainingStats.rows]
@@ -468,7 +460,9 @@ export function PlayerStatsDashboard() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-slate-400 text-xs mr-1">
-              {tab === 'summary' ? 'War ×0.7 + Training ×0.3' : tab === 'war' ? `Last ${HISTORY_WEEKS} weeks` : `${trainingStats.eventCount} training events`}
+              {tab === 'summary' ? 'War ×0.7 + Training ×0.3'
+                : tab === 'training' ? `${trainingStats.eventCount} training events`
+                  : allTime ? 'Through the current war week' : `Last ${HISTORY_WEEKS} weeks`}
               · {profiles.length} players
             </p>
             {tab === 'war' && (
@@ -567,7 +561,7 @@ export function PlayerStatsDashboard() {
                   joinCountByWeek.set(r.week_start, (joinCountByWeek.get(r.week_start) ?? 0) + 1);
                 }
               }
-              const sourceWeekCount = allTime ? warStats.totalWeeks : weekSet.size;
+              const sourceWeekCount = weekSet.size;
               const weeksWithHighJoin = Array.from(joinCountByWeek.values()).filter((c) => c >= HIGH_JOIN_THRESHOLD).length;
               const avgJoinPerWeek = sourceWeekCount > 0
                 ? Math.round(Array.from(joinCountByWeek.values()).reduce((a, b) => a + b, 0) / sourceWeekCount)
@@ -576,8 +570,8 @@ export function PlayerStatsDashboard() {
               return (
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 px-4 pb-4">
                   <div className="bg-slate-800/60 rounded-xl border border-slate-700 p-3 text-center">
-                    <p className="text-xs text-slate-400">Weeks (total)</p>
-                    <p className="text-xl font-bold text-white">{warStats.totalWeeks}</p>
+                    <p className="text-xs text-slate-400">Weeks with responses</p>
+                    <p className="text-xl font-bold text-white">{sourceWeekCount}</p>
                   </div>
                   <div className="bg-slate-800/60 rounded-xl border border-slate-700 p-3 text-center">
                     <p className="text-xs text-slate-400">Avg Join / Week</p>

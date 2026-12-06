@@ -112,9 +112,7 @@ export function KpiStatsPage({ currentUserId, isSuperManager, isManager, isDisab
       {/* Page header */}
       <div className="flex items-start justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-white font-bold text-xl flex items-center gap-2">
-            ⚔️ Guild League Stats
-          </h1>
+          <h2 className="workspace-section-title">Guild League Stats</h2>
           <p className="text-slate-400 text-sm mt-0.5">
             Post-war performance boards &amp; personal metrics
           </p>
@@ -131,16 +129,16 @@ export function KpiStatsPage({ currentUserId, isSuperManager, isManager, isDisab
               {/* Every member can enter their own stats */}
               <button
                 onClick={() => setEntryTarget({ id: currentUserId, username: 'My Stats' })}
-                className="flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-medium rounded-lg transition-colors"
+                className="workspace-button workspace-button--primary"
               >
-                📝 My Stats
+                My Stats
               </button>
 
               {/* Managers and super managers can enter stats for any member */}
               {(isManager || isSuperManager) && (
                 <button
                   onClick={() => setPickerOpen(true)}
-                  className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium rounded-lg transition-colors"
+                  className="workspace-button"
                 >
                   + Enter Stats
                 </button>

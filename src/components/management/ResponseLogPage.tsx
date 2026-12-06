@@ -195,12 +195,12 @@ export function ResponseLogPage() {
   // ── Render ───────────────────────────────────────────────────────────────
   return (
     <div className="max-w-screen-xl mx-auto p-3 sm:p-4 pt-6">
-      <div className="bg-slate-900 rounded-2xl border border-slate-700 overflow-hidden">
+      <div className="workspace-panel min-w-0 overflow-hidden">
         {/* Header */}
         <div className="px-3 sm:px-4 py-3 sm:py-4 border-b border-slate-700 flex flex-col gap-3">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <h2 className="text-white font-bold text-sm sm:text-lg flex items-center gap-2 flex-wrap">
-              🕒 Response Times
+            <h2 className="workspace-section-title flex flex-wrap items-baseline gap-2">
+              Response Times
               <span className="text-xs font-normal text-slate-400">
                 this week: <span className="text-white">{thisWeekLabel}</span>
                 <span className="ml-2 text-slate-500">· last {weeksBack} weeks</span>
@@ -233,15 +233,16 @@ export function ResponseLogPage() {
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
             <input
               value={search}
+              aria-label="Search responses"
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search player / character / class…"
-              className="flex-1 min-w-0 bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="workspace-field flex-1"
             />
             <select
               value={weeksBack}
               onChange={(e) => setWeeksBack(Number(e.target.value))}
-              className="bg-slate-800 border border-slate-600 rounded-lg px-2.5 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
-              title="History window"
+              className="workspace-field"
+              aria-label="History window"
             >
               <option value={4}>Last 4 weeks</option>
               <option value={8}>Last 8 weeks</option>
