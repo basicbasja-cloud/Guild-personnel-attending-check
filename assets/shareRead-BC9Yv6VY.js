@@ -1,1 +1,0 @@
-function e(e,t,n){let r=e.get(t);if(r)return r;let i=n().finally(()=>{e.get(t)===i&&e.delete(t)});return e.set(t,i),i}export{e as t};
