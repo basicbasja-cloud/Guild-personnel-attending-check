@@ -46,23 +46,36 @@ const PROFILE_COLUMNS =
 
 async function readEntries(weeksBack: number): Promise<ResponseLogCache> {
   const cutoff = responseLogCutoff(weeksBack);
-  const { data, error } = await withDbTiming(
+  let dbResult = await withDbTiming(
     'GET',
-    `attendance.response_log weeks=${weeksBack}`,
-    (signal) =>
-      supabase
-        .from('attendance')
-        .select(
-          `id,user_id,week_start,status,created_at,updated_at,set_by,
-           profile:user_id(${PROFILE_COLUMNS}),
-           set_by_profile:set_by(id,username)`
-        )
-        .gte('week_start', cutoff)
+    `attendance.response_log_rpc weeks=${weeksBack}`,
+    (signal) => supabase.rpc('get_attendance_response_log', { target_week_start: cutoff }, { get: true })
         .order('week_start', { ascending: false })
         .order('created_at', { ascending: true })
         .range(0, RESPONSE_LOG_MAX_ROWS - 1)
         .abortSignal(signal)
   );
+
+  if (dbResult.error?.code === 'PGRST202' || dbResult.error?.code === '42883') {
+    dbResult = await withDbTiming(
+      'GET',
+      `attendance.response_log weeks=${weeksBack}`,
+      (signal) =>
+        supabase
+          .from('attendance')
+          .select(
+            `id,user_id,week_start,status,created_at,updated_at,set_by,
+             profile:user_id(${PROFILE_COLUMNS}),
+             set_by_profile:set_by(id,username)`
+          )
+          .gte('week_start', cutoff)
+          .order('week_start', { ascending: false })
+          .order('created_at', { ascending: true })
+          .range(0, RESPONSE_LOG_MAX_ROWS - 1)
+          .abortSignal(signal)
+    ) as typeof dbResult;
+  }
+  const { data, error } = dbResult;
   if (error) throw error;
   // Supabase returns joined FK data as arrays; normalize to nullable objects.
   const entries = ((data as Record<string, unknown>[]) ?? []).map((r) => ({
