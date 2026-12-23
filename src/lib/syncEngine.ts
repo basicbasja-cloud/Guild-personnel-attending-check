@@ -25,6 +25,8 @@ type Listener<T> = (value: T) => void;
 
 /** How often the queue is flushed to the database (milliseconds). */
 const TICK_MS = 400;
+const MAX_RETRY_DELAY_MS = 15_000;
+const MAX_AUTOMATIC_RETRIES = 6;
 
 class SyncEngineClass {
   private queue = new Map<string, WarMutation>();
@@ -35,11 +37,15 @@ class SyncEngineClass {
   private pendingListeners = new Set<Listener<number>>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private flushInFlight = false;
+  private retryAt = 0;
+  private retryDelay = TICK_MS;
+  private consecutiveFailures = 0;
 
   constructor() {
     this.startTick();
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => {
+        this.retryPending();
         if (this._status === 'offline')
           this.setStatus(this.queue.size > 0 ? 'syncing' : 'online');
       });
@@ -52,13 +58,23 @@ class SyncEngineClass {
   /** Enqueue a war member mutation. Same key = last write wins (coalesce). */
   enqueue(mut: WarMutation) {
     this.queue.set(mut.key, mut);
-    this.setStatus('syncing');
+    if (this._status !== 'offline' && this._status !== 'error') this.setStatus('syncing');
     this.notifyPending();
     this.startTick(); // restart ticker if it was paused
   }
 
   getPendingCount() {
     return this.queue.size;
+  }
+
+  retryPending() {
+    this.retryAt = 0;
+    this.retryDelay = TICK_MS;
+    this.consecutiveFailures = 0;
+    if (this.queue.size > 0) {
+      this.setStatus('syncing');
+      this.startTick();
+    }
   }
 
   hasPendingWrites() {
@@ -122,7 +138,7 @@ class SyncEngineClass {
   }
 
   private async tick() {
-    if (this.flushInFlight) return;
+    if (this.flushInFlight || Date.now() < this.retryAt || this.consecutiveFailures >= MAX_AUTOMATIC_RETRIES) return;
     if (this.queue.size === 0 || this._status === 'offline') {
       if (this.queue.size === 0) this.stopTick(); // pause when idle
       return;
@@ -131,6 +147,7 @@ class SyncEngineClass {
     // Snapshot and clear queue — new mutations during async work stay queued
     this.flushInFlight = true;
     const batch = [...this.queue.values()];
+    const unfinished = new Set(batch);
     batch.forEach((m) => this.queue.delete(m.key));
     this.notifyPending();
 
@@ -158,6 +175,7 @@ class SyncEngineClass {
             .in('user_id', removes.map((m) => m.userId));
 
           if (delErr) throw delErr;
+          removes.forEach((mutation) => unfinished.delete(mutation));
         }
 
         if (assigns.length > 0) {
@@ -175,24 +193,27 @@ class SyncEngineClass {
             );
 
           if (upsertErr) throw upsertErr;
+          assigns.forEach((mutation) => unfinished.delete(mutation));
         }
       }
 
       // If no new mutations arrived during the async work, go back to online
       if (this.queue.size === 0) this.stopTick(); // nothing left — pause ticker
-      this.setStatus(this.queue.size > 0 ? 'syncing' : 'online');
+      this.retryDelay = TICK_MS;
+      this.retryAt = 0;
+      this.consecutiveFailures = 0;
+      if (this.getStatus() !== 'offline') this.setStatus(this.queue.size > 0 ? 'syncing' : 'online');
     } catch (err) {
       console.error('[SyncEngine] flush error:', err);
       // Re-queue failed mutations unless superseded by newer ones
-      batch.forEach((m) => {
+      unfinished.forEach((m) => {
         if (!this.queue.has(m.key)) this.queue.set(m.key, m);
       });
-      this.setStatus('error');
-      // Auto-recover after 3 s so the next tick can retry
-      setTimeout(() => {
-        if (this._status === 'error')
-          this.setStatus(this.queue.size > 0 ? 'syncing' : 'online');
-      }, 3000);
+      this.retryDelay = Math.min(this.retryDelay * 2, MAX_RETRY_DELAY_MS);
+      this.retryAt = Date.now() + this.retryDelay;
+      this.consecutiveFailures += 1;
+      if (this.consecutiveFailures >= MAX_AUTOMATIC_RETRIES) this.stopTick();
+      if (this.getStatus() !== 'offline') this.setStatus('error');
     } finally {
       this.flushInFlight = false;
       this.notifyPending();
