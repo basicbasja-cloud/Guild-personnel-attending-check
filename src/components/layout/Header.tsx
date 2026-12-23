@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import type { Profile } from '../../types';
 import { useSyncStatus } from '../../hooks/useSyncStatus';
+import { syncEngine } from '../../lib/syncEngine';
 import { supabase } from '../../lib/supabase';
 import { GenesisMark } from '../ui/GenesisMark';
 
@@ -27,10 +28,10 @@ function ConnectionBadge() {
 
   if (status === 'error') {
     return (
-      <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-900/60 text-red-300 text-xs font-medium select-none">
+      <button type="button" onClick={() => syncEngine.retryPending()} title="Retry pending changes" className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-900/60 text-red-300 text-xs font-medium select-none">
         <span className="w-1.5 h-1.5 rounded-full bg-red-300 animate-pulse" />
-        ERROR
-      </span>
+        {pendingCount > 0 ? `RETRY ${pendingCount}` : 'RETRY'}
+      </button>
     );
   }
 
