@@ -89,17 +89,49 @@ begin
     end if;
   end loop;
 
-  -- The unique (war_setup_id, user_id) constraint also rejects a player moved
-  -- into an unlisted slot by another manager. A failure rolls back every slot.
+  -- A player cannot occupy two requested slots. Reject before any writes.
+  if exists (
+    select 1 from jsonb_to_recordset(changes) as c(next_user_id uuid)
+    where c.next_user_id is not null
+    group by c.next_user_id having count(*) > 1
+  ) then
+    raise exception 'A player cannot occupy multiple slots.' using errcode = '23505';
+  end if;
+
+  -- Only delete players actually removed from the edited slots. Moving or
+  -- swapping an assigned player preserves their row and emits one UPDATE.
   delete from public.war_party_members m
   using jsonb_to_recordset(changes) as c(party_id uuid, position integer)
   where m.war_setup_id = board_id and m.party_id is not distinct from c.party_id
-    and m.position = c.position and m.is_substitute = (c.party_id is null);
+    and m.position = c.position and m.is_substitute = (c.party_id is null)
+    and not exists (
+      select 1 from jsonb_to_recordset(changes) as desired(next_user_id uuid)
+      where desired.next_user_id = m.user_id
+    );
 
+  update public.war_party_members m
+  set party_id = desired.party_id,
+      position = desired.position,
+      is_substitute = desired.party_id is null
+  from jsonb_to_recordset(changes) as desired(party_id uuid, position integer, next_user_id uuid)
+  where m.war_setup_id = board_id and m.user_id = desired.next_user_id
+    and exists (
+      select 1 from jsonb_to_recordset(changes) as original(expected_user_ids uuid[])
+      where m.user_id = any(original.expected_user_ids)
+    )
+    and (m.party_id, m.position, m.is_substitute) is distinct from
+        (desired.party_id, desired.position, desired.party_id is null);
+
+  -- Insert only newly assigned players. Existing players outside the edited
+  -- slots still hit the unique constraint, preserving conflict protection.
   insert into public.war_party_members (war_setup_id, party_id, position, user_id, is_substitute)
   select board_id, c.party_id, c.position, c.next_user_id, c.party_id is null
   from jsonb_to_recordset(changes) as c(party_id uuid, position integer, next_user_id uuid)
-  where c.next_user_id is not null;
+  where c.next_user_id is not null
+    and not exists (
+      select 1 from jsonb_to_recordset(changes) as original(expected_user_ids uuid[])
+      where c.next_user_id = any(original.expected_user_ids)
+    );
 
   -- UPDATE events can be scoped to a board. Realtime cannot filter DELETE
   -- events by a non-key column, so a removal also publishes this change.

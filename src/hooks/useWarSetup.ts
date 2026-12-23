@@ -45,7 +45,7 @@ const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 // In-memory hot cache — avoids JSON.parse on every mount after first load
 const hotCache = new Map<string, { at: number; data: WarSetupData }>();
-const activeLoads = new Map<string, Promise<WarSetupData | null>>();
+const activeLoads = new Map<string, { request: Promise<WarSetupData | null>; startedAt: number }>();
 
 function cacheKey(weekStr: string, eventType: EventType, eventId?: string): string {
   if (eventType === 'training' && eventId) return `training_${eventId}`;
@@ -319,18 +319,26 @@ async function loadSetupData(
 async function loadSetupDataShared(
   weekStartStr: string,
   eventType: EventType = 'war',
-  eventId?: string
+  eventId?: string,
+  notBefore = 0
 ): Promise<WarSetupData | null> {
   const key = cacheKey(weekStartStr, eventType, eventId);
   const existing = activeLoads.get(key);
-  if (existing) return existing;
+  if (existing) {
+    if (existing.startedAt >= notBefore) return existing.request;
+    // A snapshot that started before a change may not include its commit.
+    // Allow that request to finish before sharing a fresh one.
+    await existing.request.catch(() => undefined);
+    return loadSetupDataShared(weekStartStr, eventType, eventId, notBefore);
+  }
 
+  const startedAt = performance.now();
   const request = loadSetupData(weekStartStr, eventType, eventId);
-  activeLoads.set(key, request);
+  activeLoads.set(key, { request, startedAt });
   try {
     return await request;
   } finally {
-    if (activeLoads.get(key) === request) activeLoads.delete(key);
+    if (activeLoads.get(key)?.request === request) activeLoads.delete(key);
   }
 }
 
@@ -380,7 +388,7 @@ export function useWarSetup(
     setError(null);
     setLoading(true);
     try {
-      const result = await loadSetupDataShared(weekStartStr, setupType, eventId);
+      const result = await loadSetupDataShared(weekStartStr, setupType, eventId, performance.now());
       if (currentSelection.current === selection) setData(result);
     } catch (e) {
       if (currentSelection.current === selection) setError(e instanceof Error ? e.message : 'Unknown error');
@@ -445,6 +453,9 @@ export function useWarSetup(
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let refreshInFlight = false;
     let pendingRefresh = false;
+    let pendingSince = 0;
+    const recentCommits = new Set<string>();
+    let wasSubscribed = false;
 
     function scheduleRefresh() {
       if (disposed || !pendingRefresh || refreshInFlight || syncEngine.hasPendingWrites()) return;
@@ -461,11 +472,15 @@ export function useWarSetup(
       pendingRefresh = false;
       const revision = editRevision.current;
       try {
-        const result = await loadSetupDataShared(weekStartStr, setupType, eventId);
-        if (syncEngine.hasPendingWrites() || revision !== editRevision.current) pendingRefresh = true;
+        const result = await loadSetupDataShared(weekStartStr, setupType, eventId, pendingSince);
+        if (syncEngine.hasPendingWrites() || revision !== editRevision.current) {
+          pendingRefresh = true;
+          pendingSince = performance.now();
+        }
         else if (!disposed) setData(result);
       } catch (e) {
         // Keep the current board; a later event or manual refresh retries.
+        recentCommits.clear();
         console.error('[useWarSetup] realtime refresh failed:', e);
       } finally {
         refreshInFlight = false;
@@ -474,15 +489,42 @@ export function useWarSetup(
     }
 
     const unsubscribePending = syncEngine.onPending(scheduleRefresh);
-    const onBoardChange = () => {
+    const onBoardChange = (payload: { commit_timestamp?: string }) => {
+      // The slot RPC publishes both membership changes and a setup update in
+      // the same transaction. One snapshot includes all of those changes,
+      // even when their Realtime messages arrive in separate batches.
+      const commit = payload.commit_timestamp;
+      if (commit) {
+        if (recentCommits.has(commit)) return;
+        recentCommits.add(commit);
+        if (recentCommits.size > 64) {
+          const oldest = recentCommits.values().next().value;
+          if (oldest !== undefined) recentCommits.delete(oldest);
+        }
+      }
       pendingRefresh = true;
+      pendingSince = performance.now();
       scheduleRefresh();
     };
     const channel = supabase
       .channel(`war-${setupId}-${Date.now()}`)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'war_setups', filter: `id=eq.${setupId}` }, onBoardChange)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'war_party_members', filter: `war_setup_id=eq.${setupId}` }, onBoardChange)
-      .subscribe((status) => { if (!disposed) syncEngine.setLive(status === 'SUBSCRIBED'); });
+      .subscribe((status) => {
+        if (disposed) return;
+        const subscribed = status === 'SUBSCRIBED';
+        syncEngine.setLive(subscribed);
+        if (subscribed) {
+          if (wasSubscribed) {
+            // Recover any transactions missed while the connection was down.
+            recentCommits.clear();
+            pendingRefresh = true;
+            pendingSince = performance.now();
+            scheduleRefresh();
+          }
+          wasSubscribed = true;
+        }
+      });
 
     return () => {
       disposed = true;
