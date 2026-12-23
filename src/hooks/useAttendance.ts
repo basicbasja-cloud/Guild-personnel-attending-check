@@ -31,21 +31,33 @@ async function fetchWeekRows(weekStartStr: string): Promise<Attendance[]> {
   if (existing) return existing;
 
   const promise = (async () => {
-    const { data: baseData, error: baseErr } = await withDbTiming(
+    let result = await withDbTiming(
       'GET',
-      `attendance.rows week=${weekStartStr}`,
-      (signal) =>
-        supabase
-          .from('attendance')
-          .select(`
-            id,user_id,week_start,status,created_at,updated_at,set_by,
-            profile:user_id(id,username,avatar_url,character_name,character_class,main_skill_name,main_skill_level,sub_skill_name,sub_skill_level,is_disabled),
-            set_by_profile:set_by(id,username)
-          `)
-          .eq('week_start', weekStartStr)
-          .order('created_at', { ascending: true })
-          .abortSignal(signal)
+      `attendance.week_rpc week=${weekStartStr}`,
+      (signal) => supabase.rpc('get_attendance_week', { target_week_start: weekStartStr }, { get: true })
+        .order('created_at', { ascending: true })
+        .abortSignal(signal)
     );
+
+    // Older deployments can still serve the board while the RPC is installed.
+    if (result.error?.code === 'PGRST202' || result.error?.code === '42883') {
+      result = await withDbTiming(
+        'GET',
+        `attendance.rows week=${weekStartStr}`,
+        (signal) =>
+          supabase
+            .from('attendance')
+            .select(`
+              id,user_id,week_start,status,created_at,updated_at,set_by,
+              profile:user_id(id,username,avatar_url,character_name,character_class,main_skill_name,main_skill_level,sub_skill_name,sub_skill_level,is_disabled),
+              set_by_profile:set_by(id,username)
+            `)
+            .eq('week_start', weekStartStr)
+            .order('created_at', { ascending: true })
+            .abortSignal(signal)
+      ) as typeof result;
+    }
+    const { data: baseData, error: baseErr } = result;
 
     if (baseErr) throw baseErr;
     // Supabase returns joined FK data as arrays; normalize to nullable objects.
