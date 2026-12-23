@@ -1,0 +1,1 @@
+import{n as e}from"./useKpiBoard-BxHHgs3D.js";export{e as preloadKpiBoard};
